@@ -7,9 +7,12 @@ import pytest
 from fastapi.testclient import TestClient
 import psycopg
 
-from receipt_bot.api import make_app
-from receipt_bot.family import FamilyLedger
-from receipt_bot.verification import ReceiptVerificationClient, VerificationParser, VerificationError
+from receipts.category import CategoryResult, UnclassifiedCategoryClassifier
+from receipts.database import initialize
+from receipts.worker import refresh
+from receipts.api import make_app
+from receipts.family import FamilyLedger
+from receipts.verification import ReceiptVerificationClient, VerificationParser, VerificationError
 from tests.test_verification import HTML
 
 KEYS = {"Аня": "a" * 64, "Саша": "b" * 64}
@@ -29,10 +32,10 @@ def ledger():
     with psycopg.connect(dsn, autocommit=True) as admin:
         admin.execute(f"CREATE DATABASE {name}")
         try:
-            # ReceiptRepository accepts URL DSNs only.
             from urllib.parse import urlsplit
             parts = urlsplit(dsn)
             store = FamilyLedger(parts._replace(path="/" + name).geturl())
+            initialize(store.database_url)
             store.prepare()
             yield store
         finally:
@@ -81,17 +84,16 @@ def test_shared_receipt(ledger, verifier, monkeypatch):
     assert entry["number"] == "H453PTCR-T84XL200-618"
 
 
-def test_manual_and_legacy(ledger, verifier, monkeypatch):
+def test_manual_retry_and_failed_scan(ledger, verifier, monkeypatch):
     client = TestClient(make_app(ledger, verifier, KEYS))
-    ledger.add_bronze_input("old", "Shop", "Milk", "l", None)
     body = {"request_id": str(uuid4()), "text": "Lidl | Mleko | l | 2", "amount": "220.10"}
     for duplicate in [False, True]:
         result = client.post("/v1/manual", json=body, headers=auth()).json()
         assert result["duplicate"] is duplicate
     data = client.get("/v1/history?month=" + result["month"], headers=auth("Саша")).json()
     assert data["total"] == "220.10"
-    assert data["categories"]["dairy"] == "220.10"
-    assert len(data["entries"]) == 2
+    assert data["pending"]
+    assert len(data["entries"]) == 1
     def failed(url):
         raise VerificationError("bad receipt")
     monkeypatch.setattr(verifier, "fetch", failed)
@@ -99,58 +101,18 @@ def test_manual_and_legacy(ledger, verifier, monkeypatch):
     assert ledger.find(URL) is None
 
 
-def test_old_backup_and_phone_share_the_same_receipt(ledger, verifier, tmp_path, monkeypatch):
-    from receipt_bot.slipapp import SlipAppBackupReader, sha256_file
-    from tests.test_slipapp import make_backup
-
-    backup = tmp_path / "old.db"
-    make_backup(backup)
-    batch, _ = ledger.register_bronze_slipapp_import(backup, sha256_file(backup), backup.name)
-    ids, _ = ledger.store_bronze_slipapp_records(batch, SlipAppBackupReader().read(backup))
-    ledger.prepare()
-    monkeypatch.setattr(verifier, "fetch", lambda url: pytest.fail("duplicate should not require network"))
-    client = TestClient(make_app(ledger, verifier, KEYS))
-    response = client.post("/v1/scan", json={"url": URL}, headers=auth())
-    assert response.json() == {"id": ids[0], "month": "2026-10", "duplicate": True}
-    data = client.get("/v1/history?month=2026-10", headers=auth("Саша")).json()
-    entry, = data["entries"]
-    assert entry["member"] is None
-    assert entry["items"][0]["name"] == "Млеко/KOM/12345"
-
-
 @pytest.fixture
 def deployed(ledger):
-    # Reproduce the deployed bot's staging schema in the disposable database.
     with ledger._connection() as db:
-        db.execute("ALTER SCHEMA bronze RENAME TO stg")
-        db.execute("CREATE SCHEMA star")
-        db.execute("CREATE TABLE star.d_slipapp_reciept (id bigint, shop_name text)")
-        db.execute("""
-            CREATE TABLE star.f_purchase (
-                id bigint, source_type text, receipt_id bigint, shop_name text, name_normalized text,
-                unit text, category_wide text, category_narrow text, line_total int, unit_price int
-            )
-        """)
-        db.execute("""
-            ALTER TABLE stg.input_entries
-              DROP COLUMN source_text, DROP COLUMN source_chat_id, DROP COLUMN source_message_id,
-              ADD COLUMN cost numeric, ADD COLUMN unit_price numeric,
-              ADD COLUMN purchase_date date, ADD COLUMN currency text NOT NULL DEFAULT 'RSD'
-        """)
         db.execute("""
             INSERT INTO stg.input_entries(merchant_name_source, product_name_source, quantity,
                 unit, purchase_date, created_at, cost, unit_price)
             VALUES ('Shop', 'Milk', '1', 'l', '2023-04-30', '2023-05-01T00:01:00+02:00', 150, 150)
         """)
-        from pathlib import Path
-        migration = Path("deploy/family/cards.sql").read_text()
-        db.execute(migration.split("BEGIN;", 1)[1].split("GRANT SELECT, INSERT", 1)[0])
-    store = FamilyLedger(ledger.database_url, schema="stg")
-    store.prepare()
-    return store
+    return ledger
 
 
-def test_deployed_stg_schema_is_shared_with_bot(deployed, verifier, monkeypatch):
+def test_published_history(deployed, verifier, monkeypatch):
     store = deployed
     client = TestClient(make_app(store, verifier, KEYS))
     monkeypatch.setattr(verifier, "fetch", lambda url: (
@@ -165,12 +127,13 @@ def test_deployed_stg_schema_is_shared_with_bot(deployed, verifier, monkeypatch)
     assert client.post("/v1/statement", json={"purchases": []}).status_code == 401
     assert history["pending"] and all(row["pending"] for row in history["entries"])
     with store._connection() as db:
-        db.execute("INSERT INTO star.d_slipapp_reciept VALUES (1, 'SPORT')")
+        db.execute("INSERT INTO star.d_receipt (id, shop_name) VALUES (1, 'SPORT')")
         db.execute("""
-            INSERT INTO star.f_purchase VALUES
-                (1, 'slipapp', 1, 'SPORT', 'Мяч', 'pcs', 'SPORTS', 'FITNESS EQUIPMENT', 2799, 2799),
-                (1, 'tg', NULL, 'SHOP', 'Молоко', 'l', 'FOOD', 'DAIRY', 150, 150),
-                (2, 'tg', NULL, 'SHOP', 'Чай', 'pcs', 'BEVERAGES', 'COFFEE AND TEA', 230, 230)
+            INSERT INTO star.f_purchase (id, source_type, receipt_id, shop_name, name_normalized,
+                unit, category_wide, category_narrow, line_total, unit_price) VALUES
+                (1, 'receipt', 1, 'SPORT', 'Мяч', 'pcs', 'SPORTS', 'FITNESS EQUIPMENT', 2799, 2799),
+                (1, 'manual', NULL, 'SHOP', 'Молоко', 'l', 'FOOD', 'DAIRY', 150, 150),
+                (2, 'manual', NULL, 'SHOP', 'Чай', 'pcs', 'BEVERAGES', 'COFFEE AND TEA', 230, 230)
         """)
         db.execute("""
             INSERT INTO stg.input_entries(merchant_name_source, product_name_source, quantity,
@@ -188,13 +151,12 @@ def test_deployed_stg_schema_is_shared_with_bot(deployed, verifier, monkeypatch)
     assert item["name"] == "Мяч" and item["name_source"].startswith("LOPTA")
     assert item["category_wide"] == "Спорт" and item["category_narrow"] == "Спортинвентарь"
     with store._connection() as db:
-        db.execute("UPDATE stg.slipapp_items SET line_total = '0.00'")
-        db.execute("DELETE FROM star.f_purchase WHERE source_type = 'slipapp'")
+        db.execute("UPDATE stg.receipt_items SET line_total = '0.00'")
+        db.execute("DELETE FROM star.f_purchase WHERE source_type = 'receipt'")
     assert not client.get("/v1/history?month=2023-04", headers=auth()).json()["pending"]
     body = {"request_id": str(uuid4()), "text": "Shop | Mleko | l | 2", "amount": "220.10"}
     response = client.post("/v1/manual", json=body, headers=auth()).json()
     with store._connection() as db:
-        assert db.execute("SELECT to_regnamespace('bronze') AS schema").fetchone()["schema"] is None
         row = db.execute("""
             SELECT cost = 220.10 AND unit_price = 110.05 AND purchase_date = current_date AS ok
             FROM stg.input_entries WHERE id = %s
@@ -202,37 +164,40 @@ def test_deployed_stg_schema_is_shared_with_bot(deployed, verifier, monkeypatch)
         assert row["ok"]
 
 
-def test_refresh_retries_only_unfinished_entries(ledger):
-    import asyncio
-    from deploy.family.family_refresh import pending_batch, refresh_once
+def test_refresh_retries_only_unfinished_entries(ledger, verifier, monkeypatch):
+    client = TestClient(make_app(ledger, verifier, KEYS))
+    body = {"request_id": str(uuid4()), "text": "Lidl | Mleko | l | 2", "amount": "220.10"}
+    month = client.post("/v1/manual", json=body, headers=auth()).json()["month"]
+    calls = []
 
-    dsn = ledger.database_url
+    class Classifier:
+        def classify(self, name, shop):
+            calls.append(name)
+            return CategoryResult("FOOD", "DAIRY", 1.0, "openai")
+
+    def failed(dsn, config):
+        raise RuntimeError("offline")
+
+    def succeeded(dsn, config):
+        new = dict(body, request_id=str(uuid4()))
+        assert client.post("/v1/manual", json=new, headers=auth()).status_code == 200
+
+    monkeypatch.setattr("receipts.worker.sync_star_to_sheets", failed)
+    with pytest.raises(RuntimeError, match="offline"):
+        refresh(ledger.database_url, Classifier(), object())
     with ledger._connection() as db:
-        db.execute("CREATE SCHEMA stg")
-        db.execute("CREATE TABLE stg.family_entries(receipt_id bigint, input_id bigint, processed_at timestamptz)")
-        db.execute("INSERT INTO stg.family_entries(receipt_id) VALUES (1)")
-
-    class Queue:
-        error = "Sheets unavailable"
-        requests = 0
-
-        def request(self, callback):
-            self.requests += 1
-            if self.requests == 2:
-                with psycopg.connect(dsn) as db:
-                    db.execute("INSERT INTO stg.family_entries(input_id) VALUES (1)")
-            asyncio.create_task(callback(self.error))
-
-    queue = Queue()
-    with pytest.raises(RuntimeError):
-        asyncio.run(refresh_once(dsn, queue))
-    assert pending_batch(dsn) == [(1, None)]
-    queue.error = None
-    asyncio.run(refresh_once(dsn, queue))
-    assert pending_batch(dsn) == [(None, 1)]
-    asyncio.run(refresh_once(dsn, queue))
-    asyncio.run(refresh_once(dsn, queue))
-    assert not pending_batch(dsn) and queue.requests == 3
+        original_id = db.execute("SELECT id FROM star.d_product").fetchone()["id"]
+        assert db.execute("SELECT processed_at FROM family_entries").fetchone()["processed_at"] is None
+    monkeypatch.setattr("receipts.worker.sync_star_to_sheets", succeeded)
+    assert refresh(ledger.database_url, Classifier(), object())
+    assert refresh(ledger.database_url, Classifier())
+    assert not refresh(ledger.database_url, Classifier())
+    assert calls == ["MLEKO"]
+    with ledger._connection() as db:
+        assert db.execute("SELECT id FROM star.d_product").fetchone()["id"] == original_id
+    data = client.get("/v1/history?month=" + month, headers=auth()).json()
+    assert not data["pending"]
+    assert data["categories"]["dairy"] == "440.20"
 
 
 def test_bank_receipt_wins_in_both_orders_and_repeat_import_is_safe(deployed, verifier, monkeypatch):
@@ -277,7 +242,7 @@ def test_bank_receipt_wins_in_both_orders_and_repeat_import_is_safe(deployed, ve
     parsed.gross_total = Decimal("100")
     deployed.scan(parsed, "Аня")
     assert upload(dict(payment, request_id=str(uuid4()), amount="100"))["added"] == 1
-    monkeypatch.setattr("receipt_bot.bank.daily_rates", lambda d: (date(2023, 4, 25),
+    monkeypatch.setattr("receipts.bank.daily_rates", lambda d: (date(2023, 4, 25),
                         {"KZT": Decimal("0.2"), "RSD": Decimal("0.8")}))
     kzt = dict(payment, request_id=str(uuid4()), amount="503.99", currency="KZT")
     assert upload(kzt)["added"] == 1
@@ -292,3 +257,32 @@ def test_bank_receipt_wins_in_both_orders_and_repeat_import_is_safe(deployed, ve
     invalid = [dict(payment, request_id=str(uuid4())), dict(kzt, request_id=str(uuid4()), currency="XXX")]
     assert client.post("/v1/statement", headers=auth(), json={"purchases": invalid}).status_code == 503
     assert history()["total"] == before
+    assert refresh(deployed.database_url, UnclassifiedCategoryClassifier())
+    with deployed._connection() as db:
+        assert db.execute("""
+            SELECT count(*) AS n FROM star.f_purchase p JOIN stg.card_matches m ON p.id = m.input_id
+            WHERE p.source_type = 'manual'
+        """).fetchone()["n"] == 0
+
+
+def test_scan_without_invoice_number_and_retry_after_classifier_failure(ledger):
+    parsed = VerificationParser().from_html(HTML, URL, "text/html", 200)
+    parsed.fiscal_receipt_number = None
+    parsed.qr_url = URL
+    assert not ledger.scan(parsed, "Аня")["duplicate"]
+    assert ledger.scan(parsed, "Саша")["duplicate"]
+
+    class Unavailable:
+        def classify(self, name, shop):
+            raise RuntimeError("offline")
+
+    with pytest.raises(RuntimeError, match="offline"):
+        refresh(ledger.database_url, Unavailable())
+    with ledger._connection() as db:
+        db.execute("""
+            INSERT INTO meta.category_overrides VALUES ('LOPTA UCL','SPORTS','FITNESS EQUIPMENT',now())
+        """)
+    assert refresh(ledger.database_url, Unavailable())
+    with ledger._connection() as db:
+        row = db.execute("SELECT name_normalized, category_source FROM star.f_purchase").fetchone()
+        assert row == {"name_normalized": "LOPTA UCL", "category_source": "manual"}

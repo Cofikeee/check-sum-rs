@@ -2,7 +2,7 @@ from decimal import Decimal
 
 import pytest
 
-from receipt_bot.verification import ReceiptVerificationClient, VerificationParser, VerificationError
+from receipts.verification import ReceiptVerificationClient, VerificationParser, VerificationError
 
 
 HTML = """

@@ -1,61 +1,61 @@
+x-app: &app
+  image: family-receipts:local
+  build: .
+  restart: unless-stopped
+  depends_on:
+    init:
+      condition: service_completed_successfully
+
 services:
   postgres:
     image: postgres:16-alpine
+    restart: unless-stopped
     environment:
-      POSTGRES_DB: ${POSTGRES_DB:-receipts}
-      POSTGRES_USER: ${POSTGRES_USER:-receiptbot}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: receipts
+      POSTGRES_USER: receipts
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
     volumes:
-      - postgres_data:/var/lib/postgresql/data
-    ports:
-      - "127.0.0.1:5432:5432"
+      - ledger:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-receiptbot} -d ${POSTGRES_DB:-receipts}"]
-      interval: 5s
-      timeout: 5s
-      retries: 12
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U receipts -d receipts"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
 
-  family-api:
-    profiles: ["family"]
-    build:
-      context: .
-      dockerfile: Dockerfile.api
-    env_file:
-      - ${RECEIPT_BOT_ENV_FILE:-.env}
-    depends_on:
-      postgres:
-        condition: service_healthy
-    ports:
-      - "127.0.0.1:8080:8000"
-    restart: unless-stopped
-
-  receipt-bot:
+  init:
+    image: family-receipts:local
     build: .
-    env_file:
-      - ${RECEIPT_BOT_ENV_FILE:-.env}
+    command: python -m receipts.database
     depends_on:
       postgres:
         condition: service_healthy
-    volumes:
-      - ./data:/app/data
-      # dbt source is mounted, not baked into the Telegram image.
-      - ./dbt:/app/dbt
-    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://receipts:${POSTGRES_PASSWORD}@postgres/receipts
+      API_PASSWORD: ${API_PASSWORD:?set API_PASSWORD}
+      BACKUP_PASSWORD: ${BACKUP_PASSWORD:?set BACKUP_PASSWORD}
 
-  dbt:
-    build:
-      context: .
-      dockerfile: Dockerfile.dbt
-    env_file:
-      - ${RECEIPT_BOT_ENV_FILE:-.env}
-    depends_on:
-      postgres:
-        condition: service_healthy
+  api:
+    <<: *app
+    ports:
+      - "127.0.0.1:${API_PORT:-8080}:8000"
+    tmpfs:
+      - /tmp
+    environment:
+      DATABASE_URL: postgresql://family_api:${API_PASSWORD}@postgres/receipts
+      FAMILY_BACKUP_DATABASE_URL: postgresql://family_backup:${BACKUP_PASSWORD}@postgres/receipts
+      FAMILY_KEYS: ${FAMILY_KEYS:?set FAMILY_KEYS}
+      QR_ALLOWED_HOSTS: ${QR_ALLOWED_HOSTS:-suf.purs.gov.rs,tap.suf.purs.gov.rs,*.suf.purs.gov.rs}
+
+  worker:
+    <<: *app
+    command: python -m receipts.worker
     volumes:
-      - ./dbt:/app/dbt
-    working_dir: /app/dbt
-    profiles: ["tools"]
-    command: ["build", "--project-dir", "/app/dbt", "--profiles-dir", "/app/dbt", "--target", "docker"]
+      - ./secrets/sheets:/run/secrets:ro
+    environment:
+      DATABASE_URL: postgresql://receipts:${POSTGRES_PASSWORD}@postgres/receipts
+      CATEGORY_OPENAI_MODEL: ${CATEGORY_OPENAI_MODEL:-gpt-4.1-mini}
+      CATEGORY_OPENAI_API_KEY: ${CATEGORY_OPENAI_API_KEY:-}
+      GOOGLE_SHEETS_SPREADSHEET_ID: ${GOOGLE_SHEETS_SPREADSHEET_ID:-}
 
 volumes:
-  postgres_data:
+  ledger:

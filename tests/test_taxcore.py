@@ -2,8 +2,8 @@ from decimal import Decimal
 
 import pytest
 
-from receipt_bot.taxcore import FiscalReceiptError, parse_taxcore
-from receipt_bot.verification import VerificationParser
+from receipts.taxcore import FiscalReceiptError, parse_taxcore
+from receipts.verification import VerificationParser
 
 
 QR_URL = "https://suf.purs.gov.rs/v/?vl=QUJDREVGR0g%3D"

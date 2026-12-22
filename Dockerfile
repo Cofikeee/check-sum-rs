@@ -1,26 +1,10 @@
-FROM python:3.11-slim
-
-ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1 \
-    HF_HOME=/app/data/models \
-    DBT_PROFILES_DIR=/app/dbt
-
+FROM postgres:16-bookworm AS postgres_tools
+FROM python:3.12-slim
 WORKDIR /app
-
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends poppler-utils libgomp1 \
-    && rm -rf /var/lib/apt/lists/*
-
-COPY pyproject.toml README.md ./
-COPY receipt_bot ./receipt_bot
-COPY tests ./tests
-RUN pip install --upgrade pip \
-    && pip install --index-url https://download.pytorch.org/whl/cpu torch==2.5.1+cpu \
-    && pip install ".[dev,dbt]"
-
-COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint
-RUN chmod +x /usr/local/bin/docker-entrypoint
-
-VOLUME ["/app/data"]
-ENTRYPOINT ["docker-entrypoint"]
+RUN apt-get update && apt-get install -y --no-install-recommends libpq5 liblz4-1 libzstd1 && rm -rf /var/lib/apt/lists/*
+COPY --from=postgres_tools /usr/lib/postgresql/16/bin/pg_dump /usr/lib/postgresql/16/bin/pg_restore /usr/local/bin/
+COPY requirements-api.txt .
+RUN pip install --no-cache-dir -r requirements-api.txt
+COPY receipts ./receipts
+USER 65534:65534
+CMD ["uvicorn", "receipts.api:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]

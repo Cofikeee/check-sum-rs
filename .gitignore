@@ -4,10 +4,6 @@ __pycache__/
 .pytest_cache/
 *.py[cod]
 data/
-/models/
-dbt/target/
-dbt/logs/
-dbt/.user.yml
 android/.gradle/
 android/**/build/
 android/local.properties
@@ -16,3 +12,5 @@ android/.idea/
 *.keystore
 
 /secrets/
+
+*.egg-info/
