@@ -1,0 +1,32 @@
+version: "3.8"
+services:
+  api:
+    image: receipt-family:local
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    env_file: .env
+    environment:
+      FAMILY_SCHEMA: stg
+      PYTHONDONTWRITEBYTECODE: "1"
+    ports:
+      - "127.0.0.1:18081:8000"
+    networks:
+      - receipts
+    read_only: true
+    tmpfs:
+      - /tmp:size=96m,mode=1777,noexec,nosuid,nodev
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import httpx; assert httpx.get('http://127.0.0.1:8000/v1/history?month=2026-01').status_code==401"]
+      interval: 30s
+      timeout: 8s
+      retries: 3
+networks:
+  receipts:
+    external: true
+    name: slipapp_default

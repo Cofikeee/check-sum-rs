@@ -8,3 +8,11 @@ data/
 dbt/target/
 dbt/logs/
 dbt/.user.yml
+android/.gradle/
+android/**/build/
+android/local.properties
+android/.idea/
+*.jks
+*.keystore
+
+/secrets/

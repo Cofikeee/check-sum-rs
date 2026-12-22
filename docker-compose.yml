@@ -15,6 +15,20 @@ services:
       timeout: 5s
       retries: 12
 
+  family-api:
+    profiles: ["family"]
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    env_file:
+      - ${RECEIPT_BOT_ENV_FILE:-.env}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8080:8000"
+    restart: unless-stopped
+
   receipt-bot:
     build: .
     env_file:

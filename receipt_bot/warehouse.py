@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from decimal import Decimal
 import hashlib
@@ -76,7 +77,7 @@ def _merchant_display(value: str | None) -> str | None:
     return cleaned.upper() or None
 
 
-WAREHOUSE_SCHEMA = """
+BRONZE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS bronze_slipapp_imports (
     id INTEGER PRIMARY KEY,
     sha256 TEXT NOT NULL UNIQUE,
@@ -152,6 +153,9 @@ CREATE TABLE IF NOT EXISTS bronze_input_entries (
     created_at TEXT NOT NULL
 );
 
+"""
+
+WAREHOUSE_SCHEMA = BRONZE_SCHEMA + """
 CREATE TABLE IF NOT EXISTS silver_merchants (
     id TEXT PRIMARY KEY,
     name_source TEXT NOT NULL,
@@ -303,12 +307,14 @@ class WarehouseRepository(ReceiptRepository):
     public ``receipts``/``receipt_files`` model.
     """
 
+    table_names = WAREHOUSE_TABLES
+
     def _warehouse_sql(self, query: str) -> str:
         if not self.is_postgres:
             return query
         # Replace only standalone SQL identifiers.  This avoids changing index
         # names such as ``idx_silver_receipts_merchant``.
-        for logical, physical in sorted(WAREHOUSE_TABLES.items(), key=lambda item: -len(item[0])):
+        for logical, physical in sorted(self.table_names.items(), key=lambda item: -len(item[0])):
             query = re.sub(
                 rf"(?<![A-Za-z0-9_]){re.escape(logical)}(?![A-Za-z0-9_])",
                 physical,
@@ -319,8 +325,8 @@ class WarehouseRepository(ReceiptRepository):
     def _execute(self, connection: Any, query: str, params: tuple[Any, ...] = ()) -> Any:
         return super()._execute(connection, self._warehouse_sql(query), params)
 
-    def initialise(self) -> None:
-        schema = self._warehouse_sql(WAREHOUSE_SCHEMA)
+    def initialise(self, *, bronze_only: bool = False) -> None:
+        schema = self._warehouse_sql(BRONZE_SCHEMA if bronze_only else WAREHOUSE_SCHEMA)
         if self.is_postgres:
             schema = re.sub(r"\bINTEGER PRIMARY KEY\b", "BIGSERIAL PRIMARY KEY", schema)
             schema = re.sub(r"\bINTEGER NOT NULL REFERENCES\b", "BIGINT NOT NULL REFERENCES", schema)
@@ -329,8 +335,11 @@ class WarehouseRepository(ReceiptRepository):
             schema = schema.replace("source_message_id BIGINT", "source_message_id BIGINT")
             with self._connection() as connection:
                 with connection.cursor() as cursor:
-                    cursor.execute("CREATE EXTENSION IF NOT EXISTS pgcrypto")
                     cursor.execute("CREATE SCHEMA IF NOT EXISTS bronze")
+                    if bronze_only:
+                        cursor.execute(schema)
+                        return
+                    cursor.execute("CREATE EXTENSION IF NOT EXISTS pgcrypto")
                     cursor.execute("CREATE SCHEMA IF NOT EXISTS silver")
                     cursor.execute("CREATE SCHEMA IF NOT EXISTS meta")
                     # The old public model is no longer used by the bot.  It
@@ -365,6 +374,8 @@ class WarehouseRepository(ReceiptRepository):
         else:
             with self._connection() as connection:
                 connection.executescript(schema)
+                if bronze_only:
+                    return
         with self._connection() as connection:
             self._execute(
                 connection,
@@ -389,10 +400,12 @@ class WarehouseRepository(ReceiptRepository):
             )
             return import_id, True
 
-    def store_bronze_slipapp_records(self, import_id: int, records: Iterable[Any]) -> tuple[list[int], int]:
+    def store_bronze_slipapp_records(
+        self, import_id: int, records: Iterable[Any], *, transaction: Any = None
+    ) -> tuple[list[int], int]:
         receipt_ids: list[int] = []
         created = 0
-        with self._connection() as connection:
+        with (nullcontext(transaction) if transaction is not None else self._connection()) as connection:
             for record in records:
                 parsed: ParsedReceipt = record.parsed
                 source_payload = {
@@ -408,6 +421,8 @@ class WarehouseRepository(ReceiptRepository):
                         for item in parsed.items
                     ],
                 }
+                if parsed.ocr_language == "taxcore" and parsed.verification_response:
+                    source_payload["taxcore_response"] = json.loads(parsed.verification_response)
                 existing = self._execute(
                     connection,
                     """SELECT id FROM bronze_slipapp_receipts

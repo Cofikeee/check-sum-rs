@@ -8,3 +8,5 @@ __pycache__
 data
 dbt/target
 models
+android
+secrets/

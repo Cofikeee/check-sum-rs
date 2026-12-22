@@ -1,0 +1,4 @@
+# Apply bot.patch to the matching server checkout first.
+FROM receipt-bot:before-family-unify
+COPY bot.py family_refresh.py /app/receipt_bot/
+RUN pip install --no-deps --no-build-isolation .

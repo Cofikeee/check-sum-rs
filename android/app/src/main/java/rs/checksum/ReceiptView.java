@@ -1,0 +1,247 @@
+package rs.checksum;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+
+import static rs.checksum.Ui.*;
+
+/** List cards and a receipt dialog that stays open as the warehouse finishes processing. */
+final class ReceiptView {
+    private final Activity owner;
+    private final Ui ui;
+    private AlertDialog dialog;
+    private ScrollView scroll;
+    private JSONObject receipt;
+    private boolean original;
+
+    ReceiptView(Activity owner, Ui ui) {
+        this.owner = owner;
+        this.ui = ui;
+    }
+
+    /** Rebind the same labels while the history scrolls. */
+    final class Card {
+        private final LinearLayout card, products;
+        private final TextView shop, amount, preview, extra, metadata, pending;
+
+        Card(LinearLayout parent) {
+            card = ui.card(parent, ui.surface);
+            LinearLayout header = ui.box(card, true);
+            header.setGravity(Gravity.TOP);
+            shop = ui.label(header, "", 16, ui.ink, true);
+            ui.expand(shop);
+            shop.setPadding(0, 0, ui.dp(8), 0);
+            amount = ui.label(header, "", 15, ui.value, true);
+            products = ui.box(card, true);
+            products.setPadding(0, ui.dp(5), 0, 0);
+            preview = ui.label(products, "", 14, ui.muted, false);
+            ui.expand(preview);
+            preview.setMaxLines(1);
+            preview.setEllipsize(TextUtils.TruncateAt.END);
+            extra = ui.label(products, "", 13, ui.value, true);
+            ui.gap(card, 8);
+            metadata = ui.label(card, "", 13, ui.muted, false);
+            pending = ui.label(card, "В обработке", 13, ui.value, true);
+            pending.setPadding(0, ui.dp(5), 0, 0);
+        }
+
+        void bind(JSONObject row) {
+            shop.setText(name(row, "shop", "Без магазина", false));
+            amount.setText(money(row.optString("amount")));
+            JSONArray items = row.optJSONArray("items");
+            int count = items == null ? 0 : items.length();
+            products.setVisibility(count == 0 ? View.GONE : View.VISIBLE);
+            if (count > 0) {
+                String text = name(items.optJSONObject(0), "name", "Товар", false);
+                if (count > 1) text += ", " + name(items.optJSONObject(1), "name", "Товар", false);
+                preview.setText(text);
+                extra.setText(count > 2 ? "  +" + (count - 2) : "");
+            }
+            metadata.setText(caption(row));
+            pending.setVisibility(row.optBoolean("pending") ? View.VISIBLE : View.GONE);
+            card.setOnClickListener(v -> show(row));
+        }
+    }
+
+    private void pair(LinearLayout parent, String left, String right) {
+        LinearLayout line = ui.box(parent, true);
+        line.setGravity(Gravity.TOP);
+        ui.expand(ui.label(line, left + "  ", 16, ui.ink, true));
+        ui.label(line, right, 15, ui.value, true);
+    }
+
+    private static String text(JSONObject row, String key, String fallback) {
+        if (row == null || row.isNull(key)) return fallback;
+        String value = row.optString(key);
+        return value.trim().isEmpty() ? fallback : value;
+    }
+
+    private static String name(JSONObject row, String key, String fallback, boolean original) {
+        String clean = text(row, key, "");
+        String source = text(row, key + "_source", "");
+        if (original && !source.isEmpty()) return source;
+        return !clean.isEmpty() ? clean : !source.isEmpty() ? source : fallback;
+    }
+
+    private static String caption(JSONObject row) {
+        String time = text(row, "purchased", "").replace(' ', 'T');
+        if (time.length() >= 16) {
+            try {
+                time = LocalDateTime.parse(time.substring(0, 16))
+                        .format(DateTimeFormatter.ofPattern("dd.MM · HH:mm", RU));
+            } catch (DateTimeParseException ignored) {
+                // Keep a non-standard timestamp from an older import readable.
+                time = time.replace('T', ' ');
+            }
+        }
+        if (row.optBoolean("bank")) time = time.split(" · ")[0];
+        String member = text(row, "member", "");
+        return time + (member.isEmpty() ? "" : "  ·  " + member)
+                + (row.optBoolean("bank") ? "  ·  по карте" : row.optBoolean("manual") ? "  ·  вручную" : "");
+    }
+
+    private static String categoryLabel(JSONObject item) {
+        String wide = text(item, "category_wide", "");
+        String narrow = text(item, "category_narrow", "");
+        if (wide.isEmpty() && narrow.isEmpty()) wide = category(item.optString("category"));
+        return String.join("  ›  ", AnalyticsBreakdown.categoryPath(wide, narrow));
+    }
+
+    private static String quantityLabel(JSONObject item) {
+        String quantity = text(item, "quantity", "");
+        if (quantity.isEmpty()) return "";
+        try {
+            quantity = new BigDecimal(quantity).stripTrailingZeros().toPlainString().replace('.', ',');
+        } catch (NumberFormatException ignored) {
+            // Keep a free-form quantity from an older receipt.
+        }
+        String unit = text(item, "unit", "").toLowerCase(RU);
+        unit = switch (unit) {
+            case "pcs", "kom", "ком" -> "шт.";
+            case "g" -> "г";
+            case "kg" -> "кг";
+            case "l" -> "л";
+            case "ml" -> "мл";
+            case "pack" -> "уп.";
+            case "set" -> "набор";
+            default -> unit;
+        };
+        return quantity + (unit.isEmpty() ? "" : " " + unit)
+                + (item.isNull("price") ? "" : " × " + money(item.optString("price")));
+    }
+
+    static JSONObject find(JSONObject history, JSONObject target) {
+        JSONArray rows = history.optJSONArray("entries");
+        for (int i = 0; rows != null && i < rows.length(); i++) {
+            JSONObject row = rows.optJSONObject(i);
+            if (row != null && row.optLong("id") == target.optLong("id")
+                    && row.optBoolean("manual") == target.optBoolean("manual")) return row;
+        }
+        return null;
+    }
+
+    void show(JSONObject row) {
+        close();
+        receipt = row;
+        original = false;
+        scroll = new ScrollView(owner);
+        dialog = new AlertDialog.Builder(owner).setView(scroll)
+                .setNeutralButton("Как в чеке", null).setPositiveButton("Закрыть", null).show();
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
+            original = !original;
+            render();
+        });
+        dialog.setOnDismissListener(d -> {
+            if (dialog == d) {
+                receipt = null;
+                dialog = null;
+                scroll = null;
+            }
+        });
+        render();
+    }
+
+    void update(JSONObject history) {
+        if (dialog == null || !dialog.isShowing()) return;
+        JSONObject fresh = find(history, receipt);
+        if (fresh == null || fresh.toString().equals(receipt.toString())) return;
+        receipt = fresh;
+        render();
+    }
+
+    void close() {
+        if (dialog != null) dialog.dismiss();
+    }
+
+    private void render() {
+        ScrollView viewport = scroll;
+        int offset = viewport.getScrollY();
+        viewport.removeAllViews();
+        LinearLayout body = ui.box(viewport, false);
+        ui.pad(body, 20, 20);
+        ui.label(body, name(receipt, "shop", "Покупка", original), 21, ui.ink, true);
+        ui.gap(body, 5);
+        ui.label(body, caption(receipt), 14, ui.muted, false);
+        if (receipt.optBoolean("bank")) {
+            ui.gap(body, 8);
+            ui.label(body, ("push".equals(receipt.optString("bank_source")) ? "Уведомление" : "Freedom Bank")
+                    + "  ·  " + receipt.optString("original_amount").replace('.', ',')
+                    + " " + receipt.optString("original_currency"), 14, ui.value, true);
+            if (!"RSD".equals(receipt.optString("original_currency")))
+                ui.label(body, "Курс на " + receipt.optString("rate_date") + "  ·  "
+                        + new BigDecimal(receipt.optString("rsd_rate")).setScale(6, java.math.RoundingMode.HALF_UP)
+                        .stripTrailingZeros().toPlainString().replace('.', ',') + " RSD", 13, ui.muted, false);
+        }
+        boolean pending = receipt.optBoolean("pending");
+        if (pending) {
+            ui.gap(body, 12);
+            ui.label(body, "Покупка сохранена. Уточняем названия и категории…", 14, ui.value, true);
+        }
+        boolean hasOriginal = !name(receipt, "shop", "", false).equals(name(receipt, "shop", "", true));
+        JSONArray items = receipt.optJSONArray("items");
+        for (int i = 0; items != null && i < items.length(); i++) {
+            JSONObject item = items.optJSONObject(i);
+            if (item == null) continue;
+            hasOriginal |= !name(item, "name", "", false).equals(name(item, "name", "", true));
+            ui.gap(body, 18);
+            pair(body, name(item, "name", "Товар", original), money(item.optString("amount")));
+            String quantity = quantityLabel(item);
+            if (!quantity.isEmpty()) ui.label(body, quantity, 13, ui.muted, false);
+            if (!item.optBoolean("pending", pending) || !item.isNull("category_narrow")
+                    || !item.isNull("category_wide"))
+                ui.label(body, categoryLabel(item), 13, ui.value, false);
+        }
+        ui.gap(body, 20);
+        pair(body, "Итого", money(receipt.optString("amount")));
+        if (!receipt.isNull("tax")) ui.label(body, "Налог  " + money(receipt.optString("tax")), 14, ui.muted, false);
+        if (!receipt.isNull("payment")) {
+            String payment = switch (receipt.optString("payment").toLowerCase(RU)) {
+                case "cash", "gotovina", "готовина" -> "наличными";
+                case "card", "kartica", "платна картица", "platna kartica" -> "картой";
+                case "bank_transfer", "wire transfer" -> "переводом";
+                default -> receipt.optString("payment");
+            };
+            ui.label(body, "Оплата  " + payment, 14, ui.muted, false);
+        }
+        if (!receipt.isNull("number")) ui.label(body, "№ " + receipt.optString("number"), 14, ui.muted, false);
+        Button toggle = dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
+        toggle.setVisibility(hasOriginal ? View.VISIBLE : View.GONE);
+        toggle.setText(original ? "Чистовые" : "Как в чеке");
+        restoreScroll(viewport, offset);
+    }
+}

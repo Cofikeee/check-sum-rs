@@ -1,0 +1,47 @@
+--- old/receipt_bot/bot.py
++++ new/receipt_bot/bot.py
+@@ -39,6 +39,7 @@
+ from .exchange_rates import ExchangeRateError, refresh_eur_rsd_rates
+ from .healthcheck import POLL_HEARTBEAT_FILENAME
+ from .refresh_queue import CoalescingRefreshQueue
++from .family_refresh import monitor as monitor_family
+ from .scanner_server import ReceiptScannerServer
+ from .sheets_sync import SheetsConfig, sync_star_to_sheets
+ from .slipapp import SlipAppImporter
+@@ -123,6 +124,7 @@
+                 )
+             )
+             .post_init(self._post_init)
++            .post_shutdown(self._stop_family_monitor)
+             .build()
+         )
+         application.add_handler(CommandHandler("start", self.start))
+@@ -142,7 +144,16 @@
+         self.application = application
+         return application
+ 
++    async def _stop_family_monitor(self, application: Application) -> None:
++        task = getattr(self, "_family_monitor", None)
++        if task is not None:
++            task.cancel()
++            await asyncio.gather(task, return_exceptions=True)
++
+     async def _post_init(self, application: Application) -> None:
++        self._family_monitor = asyncio.create_task(
++            monitor_family(self.settings.database_url, self._warehouse_refresh_queue)
++        )
+         if getattr(self.settings, "backup_status_dir", None) is not None:
+             application.create_task(self._backup_monitor(application.bot))
+ 
+--- old/dbt/dbt_project.yml
++++ new/dbt/dbt_project.yml
+@@ -18,3 +18,9 @@
+   receipt_warehouse:
+     +schema: star
+     +materialized: table
++    f_purchase:
++      +grants:
++        select: ["family_api"]
++    d_slipapp_reciept:
++      +grants:
++        select: ["family_api"]

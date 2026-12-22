@@ -12,6 +12,7 @@ from typing import Any, Iterable, Mapping
 from urllib.parse import urljoin, urlparse
 
 from .models import ParsedReceipt, ReceiptItemDraft
+from .taxcore import parse_taxcore
 
 
 class VerificationError(RuntimeError):
@@ -60,46 +61,54 @@ class ReceiptVerificationClient:
 
         headers = {
             "User-Agent": "check-sum-rs/1.0 receipt verifier",
-            "Accept": "application/json, text/html;q=0.9, */*;q=0.1",
+            "Accept": "application/json",
+            "Content-Type": "application/json",
         }
         try:
             with httpx.Client(timeout=self.timeout_seconds, headers=headers, follow_redirects=False) as client:
                 response = None
                 for _ in range(4):
-                    response = client.get(current)
-                    if response.status_code not in {301, 302, 303, 307, 308}:
+                    with client.stream("GET", current) as response:
+                        if response.is_redirect and response.headers.get("location"):
+                            current = self._validate_url(urljoin(current, response.headers["location"]))
+                            continue
+                        if not response.is_success:
+                            raise VerificationError(f"Verification service returned HTTP {response.status_code}")
+                        buffer = bytearray()
+                        for chunk in response.iter_bytes(chunk_size=65536):
+                            if len(buffer) + len(chunk) > self.max_response_bytes:
+                                raise VerificationError("Verification response is too large")
+                            buffer.extend(chunk)
                         break
-                    location = response.headers.get("location")
-                    if not location:
-                        break
-                    current = self._validate_url(urljoin(current, location))
+                else:
+                    raise VerificationError("Too many redirects")
                 assert response is not None
         except Exception as error:
             raise VerificationError(f"Verification URL could not be fetched: {error}") from error
 
-        if response.status_code >= 400:
-            raise VerificationError(f"Verification service returned HTTP {response.status_code}")
-        if len(response.content) > self.max_response_bytes:
-            raise VerificationError("Verification response is too large")
         content_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
         try:
-            content = response.content.decode(response.encoding or "utf-8", errors="replace")
+            content = buffer.decode(response.encoding or "utf-8", errors="replace")
         except LookupError:
-            content = response.content.decode("utf-8", errors="replace")
+            content = buffer.decode("utf-8", errors="replace")
+        content = content.lstrip("\ufeff")
         parser = VerificationParser()
         try:
             if "json" in content_type or content.lstrip().startswith(("{", "[")):
-                parsed = parser.from_mapping(json.loads(content), current, content_type, response.status_code)
+                data = json.loads(content)
+                if not isinstance(data, dict):
+                    raise VerificationError("Expected a receipt object")
+                parsed = parser.from_mapping(data, current, content_type, response.status_code)
             else:
                 parsed = parser.from_html(content, current, content_type, response.status_code)
-        except (ValueError, TypeError, json.JSONDecodeError) as error:
+        except (ValueError, TypeError, InvalidOperation) as error:
             raise VerificationError(f"Verification response could not be parsed: {error}") from error
         self._require_receipt_fields(parsed)
         return parsed, VerificationDocument(current, content, content_type, response.status_code)
 
     def _validate_url(self, value: str) -> str:
         parsed = urlparse(value.strip())
-        if parsed.scheme.lower() != "https" or not parsed.hostname or parsed.username or parsed.password:
+        if parsed.scheme.lower() != "https" or not parsed.hostname or parsed.username is not None or parsed.port not in (443, None) or "\\" in value:
             raise VerificationError("QR verification links must be HTTPS URLs")
         host = parsed.hostname.lower().rstrip(".")
         if self.allowed_hosts and not any(self._host_matches(host, pattern) for pattern in self.allowed_hosts):
@@ -136,7 +145,7 @@ class ReceiptVerificationClient:
             missing.append("merchant")
         if parsed.receipt_datetime is None:
             missing.append("date/time")
-        if parsed.gross_total is None:
+        if parsed.gross_total is None or not parsed.gross_total.is_finite():
             missing.append("total")
         if not parsed.items:
             missing.append("items")
@@ -154,6 +163,13 @@ class VerificationParser:
         content_type: str,
         status_code: int,
     ) -> ParsedReceipt:
+        if "invoiceRequest" in data or "invoiceResult" in data or data.get("isValid") is False:
+            parsed = parse_taxcore(dict(data), url)
+            parsed.verification_response = json.dumps(data, ensure_ascii=False)
+            parsed.verification_content_type = content_type
+            parsed.verification_http_status = status_code
+            parsed.ocr_language = "taxcore"
+            return parsed
         top = {self._key(key): value for key, value in data.items()}
         merchant = self._first(top, "companyname", "company_name", "businessname", "merchant", "предузеће")
         date_value = self._first(
@@ -207,7 +223,8 @@ class VerificationParser:
             gross_total=self._decimal(self._first_text(values, "за уплату", "укупан износ", "total amount", "total")),
             tax_total=self._decimal(self._first_text(values, "порез укупно", "укупан износ пореза", "tax total")),
             payment_method=self._payment(self._first_text(values, "начин плаћања", "payment method", "плаћање")),
-            fiscal_receipt_number=self._first_text(values, "број рачуна", "invoice number"),
+            fiscal_receipt_number=self._first_text(values, "број рачуна", "пфр број рачуна", "invoice number"),
+            merchant_tax_id=self._first_text(values, "пиб", "pib"),
             items=items,
             raw_text=raw[:1_000_000],
             ocr_language="qr_html",
@@ -244,12 +261,14 @@ class VerificationParser:
     @classmethod
     def _label_values(cls, lines: list[str]) -> dict[str, str]:
         values: dict[str, str] = {}
-        for line in lines:
+        for index, line in enumerate(lines):
             if ":" not in line:
                 continue
             label, value = line.split(":", 1)
             key = cls._key(label)
             value = value.strip()
+            if not value and index + 1 < len(lines) and not lines[index + 1].endswith(":"):
+                value = lines[index + 1]
             if value:
                 values[key] = value
         return values
@@ -342,7 +361,8 @@ class VerificationParser:
         if "," in text:
             text = text.replace(".", "").replace(",", ".")
         try:
-            return Decimal(text)
+            result = Decimal(text)
+            return result if result.is_finite() else None
         except (InvalidOperation, ValueError):
             return None
 

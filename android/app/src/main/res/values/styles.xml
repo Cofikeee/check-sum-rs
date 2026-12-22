@@ -1,0 +1,16 @@
+<resources>
+    <style name="ReceiptsLight" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#F1F5F2</item>
+        <item name="android:colorAccent">#105449</item>
+    </style>
+    <style name="ReceiptsDark" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/dark_background</item>
+        <item name="android:colorAccent">@color/dark_accent</item>
+        <item name="android:alertDialogTheme">@style/ReceiptDialogDark</item>
+    </style>
+    <style name="ReceiptDialogDark" parent="android:style/Theme.Material.Dialog.Alert">
+        <item name="android:windowBackground">@drawable/dialog_dark</item>
+        <item name="android:colorAccent">@color/dark_accent</item>
+    </style>
+    <style name="Receipts" parent="ReceiptsLight" />
+</resources>

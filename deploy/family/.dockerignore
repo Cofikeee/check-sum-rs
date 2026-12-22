@@ -1,0 +1,5 @@
+*
+!Dockerfile.api
+!requirements-api.txt
+!receipt_bot
+!receipt_bot/*.py

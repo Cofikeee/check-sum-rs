@@ -1,0 +1,4 @@
+android/gradlew text eol=lf
+android/gradlew.bat text eol=crlf
+# Unified diffs mark empty context lines with a single space.
+deploy/family/bot.patch whitespace=-blank-at-eol

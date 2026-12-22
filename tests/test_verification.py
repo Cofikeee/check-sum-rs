@@ -53,3 +53,20 @@ def test_client_rejects_non_https_and_non_allowlisted_host() -> None:
         client.fetch("http://suf.purs.gov.rs/v/?vl=test")
     with pytest.raises(VerificationError):
         client.fetch("https://example.com/receipt")
+
+
+def test_fetch_split_html_fields_and_enforce_limit(monkeypatch) -> None:
+    import httpx
+
+    html = HTML.replace("Предузеће: ", "Предузеће:</div><div>")
+    url = "https://suf.purs.gov.rs/v/?vl=test"
+    client = ReceiptVerificationClient(("suf.purs.gov.rs",))
+    monkeypatch.setattr("socket.getaddrinfo", lambda *a, **k: [(None, None, None, None, ("1.1.1.1", 443))])
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request",
+                        lambda self, request: httpx.Response(200, text=html, headers={"content-type": "text/html"}))
+    receipt, _ = client.fetch(url)
+    assert receipt.merchant_name_source == "ОГРАНАК 081 НОВИ ПАЗАР"
+    assert receipt.merchant_tax_id == "100039229"
+    client.max_response_bytes = 10
+    with pytest.raises(VerificationError, match="too large"):
+        client.fetch(url)
