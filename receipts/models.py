@@ -19,6 +19,7 @@ class ReceiptItemDraft:
     producer_en: str | None = None
     tax_symbol: str | None = None
     tax_name: str | None = None
+    category_hint: str | None = None
 
 
 @dataclass

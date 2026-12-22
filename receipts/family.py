@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from contextlib import contextmanager
-from datetime import date
+from datetime import date, time
 from decimal import Decimal
 from dataclasses import asdict
 import json
@@ -45,13 +45,55 @@ class FamilyLedger:
         with self._connection() as db:
             return self._lookup(db, url)
 
+    @staticmethod
+    def _chat_by_request(db, request_id: UUID):
+        return db.execute("""
+            SELECT r.id, to_char(r.receipt_datetime::timestamptz, 'YYYY-MM') AS month
+            FROM family_entries f JOIN receipts r ON r.id = f.receipt_id
+            WHERE f.request_id = %s
+        """, (request_id,)).fetchone()
+
+    def has_photo(self, photo_id: UUID) -> bool:
+        with self._connection() as db:
+            return self._chat_by_request(db, photo_id) is not None
+
+    @staticmethod
+    def _chat_match(db, receipt: ParsedReceipt, from_chat: bool):
+        # Noon is the placeholder for an unknown time. A date and price alone
+        # cannot distinguish separate purchases. OCR may reorder or rename items.
+        if (receipt.receipt_datetime.time() == time(12) or not receipt.items
+                or any(item.line_total is None for item in receipt.items)):
+            return None
+        return db.execute("""
+            SELECT r.id, to_char(r.receipt_datetime::timestamptz, 'YYYY-MM') AS month
+            FROM receipts r LEFT JOIN family_entries f ON f.receipt_id = r.id
+            WHERE (%s OR f.request_id IS NOT NULL)
+              AND (r.fiscal_receipt_number IS NULL OR %s::text IS NULL)
+              AND r.receipt_datetime::timestamptz = %s::timestamptz
+              AND nullif(r.gross_total, '')::numeric = %s
+              AND stg.card_shop_key(r.merchant_name_source) NOT IN ('', stg.card_shop_key('Без магазина'))
+              AND stg.card_shop_key(r.merchant_name_source) = stg.card_shop_key(%s)
+              AND ARRAY(SELECT nullif(line_total, '')::numeric AS amount FROM receipt_items
+                        WHERE receipt_id = r.id ORDER BY amount) = %s::numeric[]
+            ORDER BY r.id LIMIT 1
+        """, (from_chat, receipt.fiscal_receipt_number, receipt.receipt_datetime, receipt.gross_total,
+              receipt.merchant_name_source, sorted(i.line_total for i in receipt.items))).fetchone()
+
     def scan(self, receipt: ParsedReceipt, member: str) -> dict:
+        assert receipt.qr_url
+        return self.save_receipt(receipt, member)
+
+    def save_receipt(self, receipt: ParsedReceipt, member: str, request_id: UUID | None = None) -> dict:
         url = receipt.qr_url
-        assert url and receipt.receipt_datetime
+        assert (url or request_id) and receipt.receipt_datetime
         with self._connection() as db:
             # Serialize just the short insertion step, never the remote fetch.
             db.execute("SELECT pg_advisory_xact_lock(7358101)")
-            existing = self._lookup(db, url, receipt.fiscal_receipt_number)
+            existing = request_id and self._chat_by_request(db, request_id)
+            if not existing:
+                existing = self._lookup(db, url, receipt.fiscal_receipt_number)
+            if not existing:
+                existing = self._chat_match(db, receipt, request_id is not None)
             if existing:
                 return dict(existing, duplicate=True)
             row = db.execute("""
@@ -69,7 +111,7 @@ class FamilyLedger:
                     %(gross_total)s, %(tax_total)s, %(payment_method)s, %(fiscal_esir)s, %(receipt_type)s,
                     %(transaction_type)s, %(payment_details)s, %(tax_details)s, %(raw_text)s, %(payload)s,
                     now(), now()
-                ) RETURNING id
+                ) RETURNING id, to_char(receipt_datetime::timestamptz, 'YYYY-MM') AS month
             """, dict(vars(receipt), receipt_datetime=receipt.receipt_datetime.isoformat(),
                       payment_details=json.dumps(receipt.payment_details, ensure_ascii=False),
                       tax_details=json.dumps(receipt.tax_details, ensure_ascii=False),
@@ -82,9 +124,9 @@ class FamilyLedger:
                 """, [(row["id"], i.position, i.name_source, i.quantity, i.unit, i.unit_price,
                        i.line_total, i.producer_source, i.tax_symbol, i.tax_name,
                        json.dumps(vars(i), default=str, ensure_ascii=False)) for i in receipt.items])
-            db.execute("INSERT INTO family_entries(member, receipt_id) VALUES (%s, %s)",
-                       (member, row["id"]))
-            return dict(self._lookup(db, url), duplicate=False)
+            db.execute("INSERT INTO family_entries(member, receipt_id, request_id) VALUES (%s, %s, %s)",
+                       (member, row["id"], request_id))
+            return dict(row, duplicate=False)
 
     def manual(self, member: str, request_id: UUID, draft: InputDraft, amount: Decimal):
         with self._connection() as db:
@@ -110,6 +152,11 @@ class FamilyLedger:
             """, (member, row["id"], request_id, amount))
             return dict(row, duplicate=False)
 
+    def delete_purchase(self, *, manual: bool, purchase_id: int) -> bool:
+        with self._connection() as db:
+            return db.execute("SELECT stg.delete_purchase(%s, %s) AS deleted",
+                              (manual, purchase_id)).fetchone()["deleted"]
+
     def suggestions(self) -> list[dict]:
         """Most frequent shop/product combinations across the whole household."""
         with self._connection() as db:
@@ -126,10 +173,12 @@ class FamilyLedger:
             rows = db.execute("""
                 SELECT r.id, merchant_name_source AS shop, member, payment_method AS payment,
                        fiscal_receipt_number AS number, gross_total AS amount,
+                       m.input_id IS NOT NULL AS linked_card,
                        to_char(coalesce(receipt_datetime, first_seen_at)::timestamptz,
                                'YYYY-MM-DD"T"HH24:MI:SS') AS purchased, tax_total AS tax
                 FROM receipts r
                 LEFT JOIN family_entries f ON f.receipt_id = r.id
+                LEFT JOIN card_matches m ON m.receipt_id = r.id
                 WHERE to_char(coalesce(receipt_datetime, first_seen_at)::timestamptz, 'YYYY-MM') = %s
             """, (key,)).fetchall()
             items = defaultdict(list)

@@ -17,6 +17,7 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
+import java.util.function.Consumer;
 
 import static rs.checksum.Ui.*;
 
@@ -24,14 +25,16 @@ import static rs.checksum.Ui.*;
 final class ReceiptView {
     private final Activity owner;
     private final Ui ui;
+    private final Consumer<JSONObject> delete;
     private AlertDialog dialog;
     private ScrollView scroll;
     private JSONObject receipt;
     private boolean original;
 
-    ReceiptView(Activity owner, Ui ui) {
+    ReceiptView(Activity owner, Ui ui, Consumer<JSONObject> delete) {
         this.owner = owner;
         this.ui = ui;
+        this.delete = delete;
     }
 
     /** Rebind the same labels while the history scrolls. */
@@ -188,13 +191,33 @@ final class ReceiptView {
         if (dialog != null) dialog.dismiss();
     }
 
+    private int deleteColor() {
+        return ui.dark ? 0xffef9494 : 0xffb34c50;
+    }
+
+    private void confirmDelete() {
+        JSONObject target = receipt;
+        String title = target.optBoolean("manual") ? "Удалить покупку?" : "Удалить чек?";
+        String message = name(target, "shop", "Покупка", false) + " · " + money(target.optString("amount"))
+                + "\n" + caption(target) + "\n\nЗапись исчезнет из общей истории и статистики семьи.";
+        if (target.optBoolean("linked_card")) message += " Отдельное списание по карте сохранится.";
+        AlertDialog confirmation = new AlertDialog.Builder(owner)
+                .setTitle(title).setMessage(message)
+                .setNegativeButton("Отмена", null)
+                .setPositiveButton("Удалить", (d, i) -> delete.accept(target)).show();
+        confirmation.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(deleteColor());
+    }
+
     private void render() {
         ScrollView viewport = scroll;
         int offset = viewport.getScrollY();
         viewport.removeAllViews();
         LinearLayout body = ui.box(viewport, false);
         ui.pad(body, 20, 20);
-        ui.label(body, name(receipt, "shop", "Покупка", original), 21, ui.ink, true);
+        LinearLayout header = ui.box(body, true);
+        ui.expand(ui.label(header, name(receipt, "shop", "Покупка", original), 21, ui.ink, true));
+        ui.icon(header, R.drawable.ic_delete, receipt.optBoolean("manual") ? "Удалить покупку" : "Удалить чек",
+                this::confirmDelete).setColorFilter(deleteColor());
         ui.gap(body, 5);
         ui.label(body, caption(receipt), 14, ui.muted, false);
         if (receipt.optBoolean("bank")) {

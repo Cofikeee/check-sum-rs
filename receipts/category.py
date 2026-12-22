@@ -5,6 +5,8 @@ import json
 import os
 from typing import Protocol
 
+from .usage import record_usage
+
 
 @dataclass(frozen=True)
 class CategoryResult:
@@ -133,6 +135,10 @@ _NARROW_CATEGORY_PARENTS = {
 }
 
 
+CATEGORY_PAIRS = tuple(f"{wide}/{narrow}" for narrow, parents in _NARROW_CATEGORY_PARENTS.items()
+                       for wide in sorted(parents))
+
+
 def category_pair_is_valid(wide: str, narrow: str) -> bool:
     return wide in _NARROW_CATEGORY_PARENTS.get(narrow, set())
 
@@ -140,7 +146,8 @@ def category_pair_is_valid(wide: str, narrow: str) -> bool:
 class OpenAICategoryClassifier:
     """Optional AI classifier; database matches and shop fallbacks run first."""
 
-    def __init__(self, api_key: str, model: str = "gpt-4.1-mini") -> None:
+    def __init__(self, api_key: str, model: str = "gpt-4.1-mini", *, dsn=None) -> None:
+        self.dsn = dsn
         self.api_key = api_key
         self.model = model
 
@@ -168,6 +175,7 @@ class OpenAICategoryClassifier:
                 headers={"Authorization": f"Bearer {self.api_key}"},
                 json={
                     "model": self.model,
+                    "store": False,
                     "input": prompt,
                     "text": {
                         "format": {
@@ -191,6 +199,8 @@ class OpenAICategoryClassifier:
             )
             response.raise_for_status()
             body = response.json()
+            if self.dsn:
+                record_usage(self.dsn, body, "category")
             output = body.get("output_text") or ""
             if not output:
                 for item in body.get("output", []):
@@ -246,7 +256,7 @@ def classifier_from_environment() -> CategoryClassifier:
     key = os.getenv("CATEGORY_OPENAI_API_KEY", "").strip()
     if key:
         delegate: CategoryClassifier = OpenAICategoryClassifier(
-            key, os.getenv("CATEGORY_OPENAI_MODEL", "gpt-4.1-mini")
+            key, os.getenv("CATEGORY_OPENAI_MODEL", "gpt-4.1-mini"), dsn=os.getenv("DATABASE_URL")
         )
     else:
         delegate = UnclassifiedCategoryClassifier()

@@ -43,6 +43,7 @@ services:
     environment:
       DATABASE_URL: postgresql://family_api:${API_PASSWORD}@postgres/receipts
       FAMILY_BACKUP_DATABASE_URL: postgresql://family_backup:${BACKUP_PASSWORD}@postgres/receipts
+      CHAT_OPENAI_API_KEY: ${CATEGORY_OPENAI_API_KEY:-}
       FAMILY_KEYS: ${FAMILY_KEYS:?set FAMILY_KEYS}
       QR_ALLOWED_HOSTS: ${QR_ALLOWED_HOSTS:-suf.purs.gov.rs,tap.suf.purs.gov.rs,*.suf.purs.gov.rs}
 

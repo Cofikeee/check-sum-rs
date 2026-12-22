@@ -21,9 +21,11 @@ def refresh(dsn, classifier, sheets=None, *, force=False):
         batch = db.execute("""
             SELECT receipt_id, input_id FROM stg.family_entries WHERE processed_at IS NULL
         """).fetchall()
-        if not batch and not force:
+        deletions = db.execute("SELECT id FROM stg.pending_deletions").fetchall()
+        if not batch and not deletions and not force:
             return False
-        classify(db, classifier)
+        if batch or force:
+            classify(db, classifier)
         with db.transaction():
             db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             rebuild(db)
@@ -34,7 +36,10 @@ def refresh(dsn, classifier, sheets=None, *, force=False):
             UPDATE stg.family_entries SET processed_at = now()
             WHERE processed_at IS NULL AND (receipt_id = ANY(%s) OR input_id = ANY(%s))
         """, ([r for r, _ in batch if r is not None], [i for _, i in batch if i is not None]))
-        log.info("Processed %d purchases", len(batch))
+        if deletions:
+            db.execute("DELETE FROM stg.pending_deletions WHERE id = ANY(%s)",
+                       ([row[0] for row in deletions],))
+        log.info("Processed %d purchases and %d deletions", len(batch), len(deletions))
         return True
 
 

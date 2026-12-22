@@ -22,13 +22,13 @@ final class StatementReader {
             int n;
             while ((n = stream.read(buffer)) != -1) {
                 if (contents.size() + n > 10 * 1024 * 1024)
-                    throw new FamilyApi.Failure("Выберите PDF до 10 МБ");
+                    throw new FamilyApi.Failure("Выбери PDF до 10 МБ");
                 contents.write(buffer, 0, n);
             }
         }
         // The import supports readable statements. No passwords are requested or stored.
         try (PDDocument doc = PDDocument.load(contents.toByteArray())) {
-            if (doc.getNumberOfPages() > 100) throw new FamilyApi.Failure("Выберите выписку до 100 страниц");
+            if (doc.getNumberOfPages() > 100) throw new FamilyApi.Failure("Выбери выписку до 100 страниц");
             String text = new PDFTextStripper().getText(doc);
             JSONArray rows;
             try {
@@ -37,10 +37,10 @@ final class StatementReader {
                 throw new FamilyApi.Failure(e.getMessage());
             }
             if (rows.length() == 0) throw new FamilyApi.Failure("В выписке нет покупок по карте");
-            if (rows.length() > 500) throw new FamilyApi.Failure("Выберите период до 500 покупок");
+            if (rows.length() > 500) throw new FamilyApi.Failure("Выбери период до 500 покупок");
             return new JSONObject().put("purchases", rows);
         } catch (NoClassDefFoundError e) {
-            throw new FamilyApi.Failure("Выберите обычный PDF без шифрования и пароля");
+            throw new FamilyApi.Failure("Выбери обычный PDF без шифрования и пароля");
         }
     }
 }

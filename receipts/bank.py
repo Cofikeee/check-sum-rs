@@ -85,7 +85,7 @@ def import_statement(ledger: FamilyLedger, member: str, statement: Statement):
     ids = list(purchases)
     if any(p.purchased > date.today() + timedelta(days=1) or p.purchased.year < 2000
            or not p.merchant.strip() for p in purchases.values()):
-        raise ValueError("Проверьте дату и магазин в выписке")
+        raise ValueError("Проверь дату и магазин в выписке")
     with ledger._connection() as db:
         known = _known(db, ids)
     # Never hold database locks over a network call. Recheck after acquiring the write lock.

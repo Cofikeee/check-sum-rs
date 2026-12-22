@@ -18,7 +18,7 @@ def database_backup() -> FileResponse:
     if not dsn:
         raise HTTPException(503, "Резервное копирование ещё не настроено")
     if not _LOCK.acquire(blocking=False):
-        raise HTTPException(409, "Копия уже создаётся. Повторите чуть позже")
+        raise HTTPException(409, "Копия уже создаётся. Повтори чуть позже")
     folder = None
     try:
         folder = tempfile.TemporaryDirectory(prefix="family-dump-")

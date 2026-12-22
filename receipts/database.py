@@ -40,6 +40,8 @@ def initialize(dsn, *, api_password=None, backup_password=None):
         if db.execute("SELECT to_regclass('stg.receipts')").fetchone()[0] is None:
             db.execute((SQL / "schema.sql").read_text())
             rebuild(db, install=True)
+        db.execute((SQL / "usage.sql").read_text())
+        db.execute((SQL / "delete_purchase.sql").read_text())
         if api_password and backup_password:
             for role, password in (("family_api", api_password), ("family_backup", backup_password)):
                 if not db.execute("SELECT 1 FROM pg_roles WHERE rolname=%s", (role,)).fetchone():
@@ -48,9 +50,10 @@ def initialize(dsn, *, api_password=None, backup_password=None):
             db.execute("""
                 GRANT USAGE ON SCHEMA stg, star TO family_api;
                 GRANT SELECT ON ALL TABLES IN SCHEMA stg, star TO family_api;
-                GRANT INSERT ON stg.receipts, stg.receipt_items, stg.family_entries,
+                GRANT INSERT ON stg.ai_usage, stg.receipts, stg.receipt_items, stg.family_entries,
                     stg.input_entries, stg.card_entries, stg.card_aliases TO family_api;
                 GRANT USAGE ON ALL SEQUENCES IN SCHEMA stg TO family_api;
+                GRANT EXECUTE ON FUNCTION stg.delete_purchase(boolean, bigint) TO family_api;
                 GRANT pg_read_all_data TO family_backup;
             """)
 

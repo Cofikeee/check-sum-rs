@@ -77,7 +77,7 @@ final class PurchaseForm {
                     || text.length() > 500 || !total.matches("[0-9]{1,12}([.][0-9]{1,2})?")
                     || new BigDecimal(total).signum() <= 0 || !count.matches("[0-9]+([.][0-9]+)?")
                     || new BigDecimal(count).signum() <= 0 || new BigDecimal(count).compareTo(BigDecimal.valueOf(1000000)) > 0) {
-                Toast.makeText(owner, "Проверьте магазин, товар, количество и сумму", Toast.LENGTH_LONG).show();
+                Toast.makeText(owner, "Проверь магазин, товар, количество и сумму", Toast.LENGTH_LONG).show();
                 return;
             }
             Map<String, String> fieldsToSave = new LinkedHashMap<>();
@@ -135,7 +135,7 @@ final class PurchaseForm {
         AutoCompleteTextView field = new AutoCompleteTextView(owner);
         field.setSingleLine(true);
         field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        field.setHint("Выберите или введите");
+        field.setHint("Выбери или введи");
         field.setTextSize(16);
         field.setTextColor(ui.ink);
         field.setMinHeight(ui.dp(54));

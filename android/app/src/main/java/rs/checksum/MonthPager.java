@@ -185,7 +185,7 @@ final class MonthPager extends RecyclerView.Adapter<MonthPager.Page> {
                 LinearLayout empty = ui.card(box, ui.surface);
                 ui.label(empty, "За этот месяц покупок нет", 17, ui.ink, true);
                 ui.gap(empty, 6);
-                ui.label(empty, "Отсканируйте QR-код или добавьте покупку вручную.", 15, ui.muted, false);
+                ui.label(empty, "Отсканируй QR-код или добавь покупку вручную.", 15, ui.muted, false);
             } else {
                 analytics.render(box, history, shops, selected -> {
                     shops = selected;

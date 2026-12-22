@@ -13,6 +13,9 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Response
 from pydantic import BaseModel, Field
 
 from .bank import RateUnavailable, Statement, import_statement
+from .chat import ChatMessage, respond
+from .chat_purchase import ChatPurchase
+from .usage import summary
 from .family import FamilyLedger
 from .family_backup import database_backup
 from .input_parser import InputParseError, parse_input
@@ -21,6 +24,11 @@ from .verification import ReceiptVerificationClient, VerificationError
 
 class Scan(BaseModel):
     url: str = Field(min_length=1, max_length=8192)
+
+
+class DeletePurchase(BaseModel):
+    id: int = Field(strict=True, gt=0, le=2**63 - 1)
+    manual: bool = Field(strict=True)
 
 
 class Purchase(BaseModel):
@@ -43,19 +51,37 @@ def make_app(ledger: FamilyLedger, verifier: ReceiptVerificationClient, members:
         for name, key in members.items():
             if secrets.compare_digest(authorization.encode(), f"Bearer {key}".encode()):
                 return name
-        raise HTTPException(401, "Проверьте ключ доступа")
+        raise HTTPException(401, "Проверь ключ доступа")
 
     app = FastAPI(openapi_url=None)
 
-    @app.get("/v1/history")
-    def history(month: str, member: str = Depends(authenticate)):
+    def parse_month(month: str):
         try:
             start = date.fromisoformat(month + "-01")
             if start.strftime("%Y-%m") != month:
                 raise ValueError
         except ValueError:
-            raise HTTPException(400, "Укажите месяц в формате ГГГГ-ММ")
-        return dict(ledger.history(start), member=member)
+            raise HTTPException(400, "Укажи месяц в формате ГГГГ-ММ")
+        return start
+
+    @app.get("/v1/history")
+    def history(month: str, member: str = Depends(authenticate)):
+        return dict(ledger.history(parse_month(month)), member=member)
+
+    @app.get("/v1/usage")
+    def usage(month: str, member: str = Depends(authenticate)):
+        return summary(ledger.database_url, parse_month(month))
+
+    @app.post("/v1/chat/message")
+    def chat_message(body: ChatMessage, member: str = Depends(authenticate)):
+        if body.photo_id and ledger.has_photo(body.photo_id):
+            return {"reply": "Этот чек уже есть в истории. Повторно не добавляю.",
+                    "duplicate": True, "draft": None, "usd": None}
+        return respond(ledger.database_url, body)
+
+    @app.post("/v1/purchases/delete")
+    def delete_purchase(body: DeletePurchase, member: str = Depends(authenticate)):
+        return {"deleted": ledger.delete_purchase(manual=body.manual, purchase_id=body.id)}
 
     @app.post("/v1/statement")
     def statement(body: Statement, member: str = Depends(authenticate)):
@@ -92,9 +118,19 @@ def make_app(ledger: FamilyLedger, verifier: ReceiptVerificationClient, members:
         try:
             parsed, _ = verifier.fetch(url)
         except VerificationError:
-            raise HTTPException(422, "Не удалось получить полный чек. Проверьте ссылку или повторите позже")
+            raise HTTPException(422, "Не удалось получить полный чек. Проверь ссылку или повтори позже")
         parsed.qr_url = url
         return ledger.scan(parsed, member)
+
+    @app.post("/v1/chat/purchases")
+    def chat_purchase(body: ChatPurchase, member: str = Depends(authenticate)):
+        try:
+            receipt = body.receipt()
+        except RateUnavailable:
+            raise HTTPException(503, "Нет курса на дату покупки. Ничего не добавлено")
+        except ValueError as error:
+            raise HTTPException(400, str(error))
+        return ledger.save_receipt(receipt, member, body.request_id)
 
     @app.post("/v1/manual")
     def manual(body: Purchase, member: str = Depends(authenticate)):
@@ -103,7 +139,7 @@ def make_app(ledger: FamilyLedger, verifier: ReceiptVerificationClient, members:
             if not draft.quantity.is_finite() or draft.quantity > 1_000_000 or "\x00" in body.text:
                 raise ValueError
         except (InputParseError, InvalidOperation, ValueError):
-            raise HTTPException(400, "Проверьте магазин, товар, единицу и количество")
+            raise HTTPException(400, "Проверь магазин, товар, единицу и количество")
         return ledger.manual(member, body.request_id, draft, body.amount)
 
     return app

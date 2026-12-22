@@ -41,11 +41,18 @@ import static rs.checksum.Ui.*;
 public final class MainActivity extends ComponentActivity {
     // A slow automatic refresh must never block a scan or a user-initiated request.
     private final ExecutorService executor = Executors.newFixedThreadPool(2);
+    private final ActivityResultLauncher<Intent> chat = registerForActivityResult(
+            new ActivityResultContracts.StartActivityForResult(), result -> {
+                if (result.getResultCode() != RESULT_OK || result.getData() == null || this.api == null) return;
+                toast(result.getData().getBooleanExtra("duplicate", false)
+                        ? "Покупка уже есть в истории" : "Покупка сохранена");
+                afterPurchase(YearMonth.parse(result.getData().getStringExtra("month")), null);
+            });
     private final ActivityResultLauncher<Intent> scanner = registerForActivityResult(
             new ActivityResultContracts.StartActivityForResult(), result -> {
                 if (result.getResultCode() != RESULT_OK || result.getData() == null) return;
                 String url = result.getData().getStringExtra(ScannerActivity.RESULT_URL);
-                if (url != null) submit("scan", Collections.singletonMap("url", url));
+                if (url != null) submitScan(url);
             });
     private SharedPreferences prefs;
     private FamilyApi api;
@@ -85,7 +92,7 @@ public final class MainActivity extends ComponentActivity {
         super.onCreate(saved);
         cache = new ViewModelProvider(this).get(Months.class).cache;
         ui = new Ui(this);
-        receipts = new ReceiptView(this, ui);
+        receipts = new ReceiptView(this, ui, this::deletePurchase);
         root = ui.box(null, false);
         root.setBackgroundColor(ui.paper);
         ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
@@ -110,7 +117,7 @@ public final class MainActivity extends ComponentActivity {
         try {
             api = FamilyApi.load(prefs);
         } catch (Exception e) {
-            toast("Введите ключ доступа заново");
+            toast("Введи ключ доступа заново");
         }
         if (api == null) {
             cache.clear();
@@ -194,7 +201,7 @@ public final class MainActivity extends ComponentActivity {
                     displayHistory(month, data);
                 });
             } catch (IllegalArgumentException e) {
-                toast("Введите HTTPS-адрес и ключ доступа");
+                toast("Введи HTTPS-адрес и ключ доступа");
             }
         });
     }
@@ -228,8 +235,9 @@ public final class MainActivity extends ComponentActivity {
             try {
                 JSONObject response = client.request(path, body);
                 if ((body == null && response.optJSONArray("entries") == null)
-                        || (path.equals("statement") && !response.has("added")))
-                    throw new FamilyApi.Failure("Проверьте адрес сервера");
+                        || (path.equals("statement") && !response.has("added"))
+                        || (path.equals("purchases/delete") && !response.has("deleted")))
+                    throw new FamilyApi.Failure("Проверь адрес сервера");
                 runOnUiThread(() -> {
                     root.removeView(spinner);
                     if (isDestroyed() || current != generation) return;
@@ -243,10 +251,17 @@ public final class MainActivity extends ComponentActivity {
                     if (isDestroyed() || current != generation) return;
                     busy = false;
                     if (pager != null) pager.enable(true);
+                    if (path.equals("scan")) {
+                        toast(e instanceof FamilyApi.Failure ? e.getMessage()
+                                : "Не удалось проверить чек. Попробуй отсканировать ещё раз.");
+                        if (pager == null) refresh(month, null);
+                        else schedulePoll();
+                        return;
+                    }
                     AlertDialog.Builder dialog = new AlertDialog.Builder(this)
                             .setTitle("Не удалось выполнить запрос")
                             .setMessage(e instanceof FamilyApi.Failure ? e.getMessage()
-                                    : "Проверьте интернет, адрес и доступность сервера.")
+                                    : "Проверь интернет, адрес и доступность сервера.")
                             .setPositiveButton("Повторить", (d, i) -> request(client, path, body, done))
                             .setNegativeButton("Закрыть", null);
                     if (api != null) dialog.setNeutralButton("Выйти", (d, i) -> disconnect());
@@ -351,6 +366,18 @@ public final class MainActivity extends ComponentActivity {
         });
     }
 
+    private void deletePurchase(JSONObject row) {
+        if (api == null || busy) return;
+        Map<String, Object> key = new HashMap<>();
+        key.put("id", row.optLong("id"));
+        key.put("manual", row.optBoolean("manual"));
+        receipts.close();
+        request(api, "purchases/delete", new JSONObject(key), result -> {
+            toast(result.optBoolean("deleted") ? "Запись удалена" : "Запись уже удалена");
+            afterPurchase(month, null);
+        });
+    }
+
     private void afterPurchase(YearMonth target, JSONObject open) {
         cache.invalidate();
         if (pager != null) pager.showHistory();
@@ -358,13 +385,37 @@ public final class MainActivity extends ComponentActivity {
         refresh(target, open);
     }
 
-    private void submit(String path, Map<String, String> fields) {
+    private void submitScan(String url) {
         if (api == null) return;
-        request(api, path, new JSONObject(fields), result -> {
+        summary = false;
+        if (pager != null) pager.showHistory();
+        request(api, "scan", new JSONObject(Collections.singletonMap("url", url)), result -> {
+            YearMonth target;
+            try {
+                target = YearMonth.parse(result.optString("month"));
+            } catch (java.time.format.DateTimeParseException invalid) {
+                toast("Не удалось проверить статус чека. Обнови историю.");
+                if (pager == null) refresh(month, null);
+                else schedulePoll();
+                return;
+            }
+            Toast.makeText(this, result.optBoolean("duplicate")
+                    ? "Чек уже есть в истории" : "Чек сохранён", Toast.LENGTH_SHORT).show();
+            cache.invalidate();
+            // Keep the list interactive while fetching the updated month.
+            if (pager == null) refresh(target, null);
+            else if (target.equals(month)) loadMonth(target, true);
+            else pager.navigate(target);
+        });
+    }
+
+    private void submitManual(Map<String, String> fields) {
+        if (api == null) return;
+        request(api, "manual", new JSONObject(fields), result -> {
             toast(result.optBoolean("duplicate") ? "Уже есть в истории" : "Покупка сохранена");
             Map<String, Object> open = new HashMap<>();
             open.put("id", result.optLong("id"));
-            open.put("manual", path.equals("manual"));
+            open.put("manual", true);
             afterPurchase(YearMonth.parse(result.optString("month")), new JSONObject(open));
         });
     }
@@ -443,7 +494,7 @@ public final class MainActivity extends ComponentActivity {
                     if (pager != null) pager.enable(true);
                     schedulePoll();
                     toast(error instanceof FamilyApi.Failure ? error.getMessage() :
-                            "Не удалось обработать файл. Проверьте файл и доступ к нему");
+                            "Не удалось обработать файл. Проверь файл и доступ к нему");
                 });
             }
         });
@@ -471,7 +522,7 @@ public final class MainActivity extends ComponentActivity {
 
     private void backup() {
         new AlertDialog.Builder(this).setTitle("Полная копия PostgreSQL")
-                .setMessage("Файл содержит данные всей семьи и служебные таблицы. Он не зашифрован. Выберите защищённую папку на телефоне.")
+                .setMessage("Файл содержит данные всей семьи и служебные таблицы. Он не зашифрован. Выбери защищённую папку на телефоне.")
                 .setNegativeButton("Отмена", null)
                 .setPositiveButton("Выбрать папку", (d, i) ->
                     saveBackup.launch("nashi-cheki-" + java.time.LocalDate.now() + ".dump")).show();
@@ -480,11 +531,12 @@ public final class MainActivity extends ComponentActivity {
     private void settings() {
         if (busy) return;
         new AlertDialog.Builder(this).setTitle(member)
-                .setItems(new String[]{"Тема", "Уведомления банка", "Сохранить копию базы", "Подключение и выход"},
+                .setItems(new String[]{"Тема", "Уведомления банка", "Расходы GPT", "Сохранить копию базы", "Подключение и выход"},
                         (d, i) -> {
                             if (i == 0) chooseTheme();
                             else if (i == 1) bankSettings.show();
-                            else if (i == 2) backup();
+                            else if (i == 2) new UsageDialog(this, ui, api, executor).show();
+                            else if (i == 3) backup();
                             else new AlertDialog.Builder(this).setTitle("Подключение")
                                     .setMessage(api.server + (BankSync.pending(prefs) > 0
                                             ? "\nПри выходе неотправленные покупки будут удалены." : ""))
@@ -521,30 +573,19 @@ public final class MainActivity extends ComponentActivity {
 
     private void add() {
         if (busy) return;
-        new AlertDialog.Builder(this).setTitle("Добавить покупку")
-                .setItems(new String[]{"Ввести вручную", "Вставить ссылку из QR-кода", "Выписка Freedom Bank · PDF"},
-                        (d, i) -> {
-                            if (i == 2) openStatement.launch(new String[]{"application/pdf"});
-                            else form(i == 0);
-                        }).show();
+        AddPurchaseMenu.show(this, ui,
+                () -> chat.launch(new Intent(this, ChatActivity.class)),
+                this::manualPurchase,
+                () -> openStatement.launch(new String[]{"application/pdf"}));
     }
 
-    private void form(boolean manual) {
-        if (manual) {
-            PurchaseForm form = new PurchaseForm(this, ui, history == null ? new JSONObject() : history, "", "", "Новая покупка", fields -> {
-                fields.put("request_id", UUID.randomUUID().toString());
-                submit("manual", fields);
-            });
-            suggestions(form);
-            return;
-        }
-        LinearLayout body = ui.box(null, false);
-        ui.pad(body, 20, 10);
-        EditText url = ui.field(body, "https://suf.purs.gov.rs/…", InputType.TYPE_CLASS_TEXT);
-        new AlertDialog.Builder(this).setTitle("Ссылка из QR-кода").setView(body)
-                .setPositiveButton("Получить чек", (d, i) ->
-                        submit("scan", Collections.singletonMap("url", url.getText().toString())))
-                .setNegativeButton("Отмена", null).show();
+    private void manualPurchase() {
+        PurchaseForm form = new PurchaseForm(this, ui, history == null ? new JSONObject() : history,
+                "", "", "Новая покупка", fields -> {
+                    fields.put("request_id", UUID.randomUUID().toString());
+                    submitManual(fields);
+                });
+        suggestions(form);
     }
 
     private void suggestions(PurchaseForm form) {

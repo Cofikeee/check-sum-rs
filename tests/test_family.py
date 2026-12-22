@@ -286,3 +286,160 @@ def test_scan_without_invoice_number_and_retry_after_classifier_failure(ledger):
     with ledger._connection() as db:
         row = db.execute("SELECT name_normalized, category_source FROM star.f_purchase").fetchone()
         assert row == {"name_normalized": "LOPTA UCL", "category_source": "manual"}
+
+
+def test_chat_receipt_keeps_positions_and_avoids_duplicates(ledger):
+    from datetime import date
+    from receipts.chat_purchase import ChatPurchase
+
+    draft = ChatPurchase(request_id=uuid4(), merchant="Test Market", purchased="2023-04-26",
+                         number="H453PTCR-T84XL200-618", amount="270.10",
+                         items=[dict(name="Mleko", quantity=2, amount="220.10"),
+                                dict(name="Hleb", amount=50)])
+
+    def save(_):
+        return ledger.save_receipt(draft.receipt(), "Аня", draft.request_id)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(r["duplicate"] for r in pool.map(save, range(2))) == [False, True]
+    qr = draft.receipt()
+    qr.qr_url = URL
+    assert ledger.scan(qr, "Саша")["duplicate"]
+    assert refresh(ledger.database_url, UnclassifiedCategoryClassifier())
+    history = ledger.history(date(2023, 4, 1))
+    assert history["total"] == "270.10" and not history["pending"]
+    row, = history["entries"]
+    assert row["member"] == "Аня"
+    assert [i["name"] for i in row["items"]] == ["MLEKO", "HLEB"]
+    assert row["items"][0]["price"] == "110.05"
+
+
+def test_chat_duplicate_without_fiscal_number(ledger):
+    from receipts.chat_purchase import ChatPurchase
+
+    def save(**changes):
+        data = dict(merchant="Test Market", purchased="2023-04-26", clock="13:32:17",
+                    amount="120", items=[dict(name="Milk", amount=70), dict(name="Tea", amount=50)])
+        draft = ChatPurchase(request_id=uuid4(), **(data | changes))
+        return ledger.save_receipt(draft.receipt(), "Аня", draft.request_id)
+
+    number = "H453PTCR-T84XL200-618"
+    original = save(number=number)
+    repeat = save(merchant="TEST-MARKET", items=[dict(name="Чай", amount=50), dict(name="Молоко", amount=70)])
+    assert repeat["duplicate"] and original["id"] == repeat["id"]
+    assert not save(number="H453PTCR-T84XL200-619")["duplicate"]
+    assert not save(clock="13:32:18")["duplicate"]
+    assert not save(purchased="2023-04-24")["duplicate"]
+    assert not save(merchant="Other")["duplicate"]
+    assert not save(items=[dict(name="Chocolate", amount=120)])["duplicate"]
+    for _ in range(2):
+        assert not save(clock=None)["duplicate"]
+        assert not save(merchant="Без магазина")["duplicate"]
+
+
+def test_chat_text_validation_retry_and_shared_history(ledger, verifier):
+    client = TestClient(make_app(ledger, verifier, KEYS))
+    path = "/v1/chat/purchases"
+    draft = dict(request_id=str(uuid4()), merchant="Кафе", purchased="2023-04-26", amount="120",
+                 items=[dict(name="Кофе", amount="120")])
+    assert client.post(path, json=draft).status_code == 401
+    assert client.post(path, json=dict(draft, amount=121), headers=auth()).status_code == 422
+    for duplicate in (False, True):
+        result = client.post(path, json=draft, headers=auth())
+        assert result.status_code == 200 and result.json()["duplicate"] is duplicate
+    history = client.get("/v1/history?month=2023-04", headers=auth("Саша")).json()
+    assert history["total"] == "120"
+    assert len(history["entries"]) == 1
+
+
+def test_chat_usage_and_confirmation(ledger, verifier, monkeypatch):
+    import json
+    import httpx
+    from datetime import datetime
+    from decimal import Decimal
+    from receipts.chat_purchase import BELGRADE
+
+    monkeypatch.setenv("CHAT_OPENAI_API_KEY", "mock")
+    calls = []
+
+    def model(url, **kwargs):
+        request = kwargs["json"]
+        assert not request["store"]
+        calls.append(request)
+        content = request["input"][0]["content"]
+        if len(calls) == 1:
+            assert content[1]["image_url"].startswith("data:image/jpeg;base64,")
+            draft = None
+        else:
+            assert "цена" in content[0]["text"]
+            draft = dict(merchant="Market", purchased="2023-04-26", clock=None,
+                         number=None, payment=None, currency="RSD", amount="122.00",
+                         items=[dict(name="Milk", quantity="2", amount="122.00", unit="pcs",
+                                     category="FOOD/DAIRY")])
+        return httpx.Response(200, request=httpx.Request("POST", url), json={
+            "id": f"resp_{len(calls)}", "model": "gpt-5.4-mini-2026-03-17", "status": "completed",
+            "usage": {"input_tokens": 2000, "input_tokens_details": {"cached_tokens": 1000},
+                      "output_tokens": 100},
+            "output": [{"content": [{"type": "output_text",
+                                     "text": json.dumps({"draft": draft, "reply": "Проверим?"})}]}]})
+
+    monkeypatch.setattr(httpx, "post", model)
+    client = TestClient(make_app(ledger, verifier, KEYS))
+    path = "/v1/chat/message"
+    month = datetime.now(BELGRADE).strftime("%Y-%m")
+    url = "/v1/usage?month=" + month
+    assert client.get(url).status_code == 401
+    assert client.get(url, headers=auth()).json()["calls"] == 0
+    assert client.post(path, json={"text": "test"}).status_code == 401
+    for bad in ({}, {"photo": "invalid"}, {"text": "X" * 3001}):
+        assert client.post(path, json=bad, headers=auth()).status_code == 422
+    assert calls == []
+    first = client.post(path, json={"photo": "/9j/2Q=="}, headers=auth()).json()
+    assert first["draft"] is None
+    correction = {"context": "цена", "text": "122", "photo_id": first["photo_id"]}
+    result = client.post(path, json=correction, headers=auth()).json()
+    assert result["draft"]["request_id"] == first["photo_id"]
+    assert Decimal(result["usd"]) == Decimal("0.001275")
+    assert client.get("/v1/history?month=2023-04", headers=auth()).json()["entries"] == []
+    for duplicate in (False, True):
+        saved = client.post("/v1/chat/purchases", json=result["draft"], headers=auth()).json()
+        assert saved["duplicate"] is duplicate
+    assert refresh(ledger.database_url, UnclassifiedCategoryClassifier())
+    history = client.get("/v1/history?month=2023-04", headers=auth()).json()
+    assert history["categories"]["dairy"] == "122.00"
+    repeat = client.post(path, json={"photo": "/9j/2Q=="}, headers=auth("Саша")).json()
+    assert repeat["duplicate"] and repeat["draft"] is None and repeat["usd"] is None
+    usage = client.get(url, headers=auth("Саша")).json()
+    assert usage["input_tokens"] == 4000 and usage["cached_tokens"] == 2000
+    assert usage["output_tokens"] == 200 and usage["calls"] == 2
+    assert Decimal(usage["usd"]) == Decimal("0.00255")
+    assert {g["purpose"] for g in usage["groups"]} == {"photo", "text"}
+    assert len(calls) == 2
+
+
+def test_category_cost_retries_and_month_boundary(ledger, monkeypatch):
+    from datetime import date
+    from decimal import Decimal
+    import httpx
+    from receipts.category import OpenAICategoryClassifier
+    from receipts.usage import record_usage, summary
+
+    attempts = []
+    def complete(url, **kwargs):
+        body = {"id": "cat-" + str(len(attempts)), "model": "gpt-4.1-mini",
+                "usage": {"input_tokens": 1000, "output_tokens": 30},
+                "output_text": '{"wide":"FOOD","narrow":"WATER"}' if not attempts
+                else '{"wide":"BEVERAGES","narrow":"WATER"}'}
+        attempts.append(body)
+        return httpx.Response(200, request=httpx.Request("POST", url), json=body)
+    monkeypatch.setattr(httpx, "post", complete)
+    dsn = ledger.database_url
+    assert OpenAICategoryClassifier("test", dsn=dsn).classify("Voda").wide == "BEVERAGES"
+    record_usage(dsn, attempts[0], "category")
+    record_usage(dsn, dict(attempts[0], id="unknown", model="custom"), "category")
+    with ledger._connection() as db:
+        db.execute("UPDATE stg.ai_usage SET recorded_at = '2024-01-31T23:30:00Z'")
+    assert summary(dsn, date(2024, 1, 1))["calls"] == 0
+    feb = summary(dsn, date(2024, 2, 1))
+    assert feb["calls"] == 3 and feb["unpriced"] == 1
+    assert Decimal(feb["usd"]) == Decimal("0.000896")

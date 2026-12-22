@@ -93,7 +93,7 @@ final class FamilyApi {
             http.setReadTimeout(150000);
             http.setRequestProperty("Accept-Encoding", "identity");
             if (http.getResponseCode() != 200)
-                throw new Failure("Сервер не смог создать копию. Попробуйте позже");
+                throw new Failure("Сервер не смог создать копию. Попробуй позже");
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             try (InputStream input = http.getInputStream()) {
                 byte[] buffer = new byte[32768];
@@ -117,16 +117,19 @@ final class FamilyApi {
     JSONObject request(String path, JSONObject body) throws Exception {
         HttpsURLConnection http = connection(path);
         try {
-            if ("statement".equals(path)) http.setReadTimeout(150000);
+            if ("statement".equals(path) || "chat/message".equals(path)) http.setReadTimeout(150000);
             if (body != null) {
+                byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
+                http.setFixedLengthStreamingMode(bytes.length);
                 http.setDoOutput(true);
                 http.setRequestMethod("POST");
                 http.setRequestProperty("Content-Type", "application/json");
                 try (OutputStream out = http.getOutputStream()) {
-                    out.write(body.toString().getBytes(StandardCharsets.UTF_8));
+                    out.write(bytes);
                 }
             }
             int status = http.getResponseCode();
+            if (status == 413) throw new Failure("Фото слишком большое. Попробуй обрезать его.");
             InputStream stream = status == 200 ? http.getInputStream() : http.getErrorStream();
             if (stream == null) throw new Failure("Сервер вернул ошибку " + status);
             StringBuilder data = new StringBuilder();
@@ -137,7 +140,7 @@ final class FamilyApi {
             JSONObject json = new JSONObject(data.toString());
             if (status != 200) {
                 Object detail = json.opt("detail");
-                throw new Failure(detail instanceof String ? (String) detail : "Проверьте введённые данные");
+                throw new Failure(detail instanceof String ? (String) detail : "Проверь введённые данные");
             }
             return json;
         } finally {

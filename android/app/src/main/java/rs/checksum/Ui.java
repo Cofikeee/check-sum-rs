@@ -112,7 +112,7 @@ final class Ui {
         return text;
     }
 
-    void icon(LinearLayout parent, int drawable, String description, Runnable action) {
+    ImageButton icon(LinearLayout parent, int drawable, String description, Runnable action) {
         ImageButton button = new ImageButton(context);
         TypedValue ripple = new TypedValue();
         context.getTheme().resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, ripple, true);
@@ -123,6 +123,7 @@ final class Ui {
         button.setTooltipText(description);
         button.setOnClickListener(v -> action.run());
         parent.addView(button, dp(48), dp(48));
+        return button;
     }
 
     Button button(LinearLayout parent, String title, boolean primary, Runnable run) {

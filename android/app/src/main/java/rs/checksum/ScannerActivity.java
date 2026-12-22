@@ -55,12 +55,12 @@ import java.util.concurrent.TimeUnit;
 public final class ScannerActivity extends ComponentActivity {
     static final String RESULT_URL = "receipt_url";
     private static final String TAG = "ReceiptCamera";
-    private static final String HINT = "Коснитесь QR-кода для фокусировки";
+    private static final String HINT = "Коснись QR-кода для фокусировки";
     private final ExecutorService analyzer = Executors.newSingleThreadExecutor();
     private final ActivityResultLauncher<String> permission = registerForActivityResult(
             new ActivityResultContracts.RequestPermission(), granted -> {
                 if (granted) startCamera();
-                else fail("Разрешите доступ к камере в настройках приложения");
+                else fail("Разреши доступ к камере в настройках приложения");
             });
     private Ui ui;
     private PreviewView viewfinder;
@@ -143,7 +143,7 @@ public final class ScannerActivity extends ComponentActivity {
                 bind(provider.get());
             } catch (Exception e) {
                 Log.e(TAG, "Camera setup failed", e);
-                fail("Не удалось открыть заднюю камеру. Можно вставить ссылку через «Добавить».");
+                fail("Не удалось открыть камеру. Добавь фото чека через «Чат с GPT».");
             }
         }, ContextCompat.getMainExecutor(this));
     }
@@ -164,10 +164,13 @@ public final class ScannerActivity extends ComponentActivity {
         return back;
     }
 
-    private void bind(ProcessCameraProvider provider) {
-        CameraSelector cameraSelector = new CameraSelector.Builder()
+    static CameraSelector receiptCamera() {
+        return new CameraSelector.Builder()
                 .requireLensFacing(CameraSelector.LENS_FACING_BACK)
                 .addCameraFilter(ScannerActivity::preferAutoFocus).build();
+    }
+
+    private void bind(ProcessCameraProvider provider) {
         ResolutionSelector resolution = new ResolutionSelector.Builder()
                 .setAspectRatioStrategy(new AspectRatioStrategy(AspectRatio.RATIO_16_9,
                         AspectRatioStrategy.FALLBACK_RULE_AUTO))
@@ -180,7 +183,7 @@ public final class ScannerActivity extends ComponentActivity {
                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build();
         ReceiptQrDecoder decoder = new ReceiptQrDecoder();
         frames.setAnalyzer(analyzer, frame -> analyze(decoder, frame));
-        camera = provider.bindToLifecycle(this, cameraSelector, preview, frames);
+        camera = provider.bindToLifecycle(this, receiptCamera(), preview, frames);
         CameraInfo info = camera.getCameraInfo();
         boolean continuous = supports(info, CameraCharacteristics.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
         var previewInfo = preview.getResolutionInfo();
@@ -262,7 +265,7 @@ public final class ScannerActivity extends ComponentActivity {
                 // The camera can cancel metering when zooming or going into the background.
             }
             showMarker(sharp ? Ui.guideColor(this) : 0xffffc56a);
-            hint.setText(sharp ? "Фокус наведён" : "Отодвиньте телефон и попробуйте ещё раз");
+            hint.setText(sharp ? "Фокус наведён" : "Отодвинь телефон и попробуй ещё раз");
         }, ContextCompat.getMainExecutor(this));
         marker.postDelayed(() -> {
             if (request != focusNumber) return;

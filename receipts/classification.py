@@ -4,7 +4,7 @@ from difflib import SequenceMatcher
 
 from psycopg.rows import dict_row
 
-from .category import CategoryResult
+from .category import CATEGORY_PAIRS, CategoryResult
 from .normalize import _merchant_display, _name_without_code
 
 
@@ -38,6 +38,17 @@ def classify(db, classifier):
             UNION SELECT merchant_name_source, product_name_source FROM stg.input_entries
             ORDER BY 1, 2
         """).fetchall()
+        # Use the category returned with the photo/text only for unseen products.
+        hints = {}
+        for row in cur.execute("""
+            SELECT r.merchant_name_source AS shop, i.name_source AS name,
+                   i.source_payload::jsonb ->> 'category_hint' AS hint
+            FROM stg.receipt_items i JOIN stg.receipts r ON r.id = i.receipt_id
+            WHERE r.qr_url IS NULL AND i.source_payload LIKE '%"category_hint"%'
+            ORDER BY i.id
+        """):
+            if row["hint"] in CATEGORY_PAIRS:
+                hints[(_merchant_display(row["shop"]) or "", _name_without_code(row["name"]))] = row["hint"]
         overrides = {_name_without_code(r["name_normalized"]) for r in cur.execute(
             "SELECT name_normalized FROM meta.category_overrides")}
         fallbacks = {r["shop_name"].strip().upper() for r in cur.execute(
@@ -61,7 +72,11 @@ def classify(db, classifier):
         if not category:
             if shop in fallbacks:
                 continue
-            category = classifier.classify(name, product["shop"])
+            if key in hints:
+                wide, narrow = hints[key].split("/")
+                category = CategoryResult(wide, narrow, 0.0, "openai_chat")
+            else:
+                category = classifier.classify(name, product["shop"])
         if category.source == "unclassified":
             continue
         # Autocommit saves every paid result even if a later product or export fails.
