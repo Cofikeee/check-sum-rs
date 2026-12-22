@@ -46,6 +46,42 @@ Android-приложение для семейного бюджета в Сер�
 
 5. Установите `android/app/build/outputs/apk/debug/app-debug.apk` на Android 8 или новее. При первом запуске введите корневой HTTPS-адрес сервера без `/v1` и личный ключ.
 
+## Пайплайн данных
+
+```mermaid
+flowchart TD
+    subgraph phone["Android · добавление покупки"]
+        qr["QR-код чека"]
+        manual["Ручной ввод"]
+        bank["Уведомления банка и PDF"]
+    end
+
+    qr --> api["FastAPI · приём покупок"]
+    manual --> api
+    bank --> api
+    api <-->|Проверка QR-кода| tax["Налоговая Сербии"]
+    api --> stg[("PostgreSQL · stg<br/>Чеки, позиции и операции")]
+
+    stg --> worker["Python worker<br/>Категоризация и нормализация<br/>Исключение дублей"]
+    meta[("PostgreSQL · meta<br/>Правила и категории")] <--> worker
+    worker <-.->|Новые товары| gpt["GPT"]
+    worker --> star[("PostgreSQL · star<br/>Покупки, товары, магазины и чеки")]
+
+    stg -->|Исходные данные| history["FastAPI · история за месяц"]
+    star -->|Названия и категории| history
+    history --> app["Android · история и статистика"]
+    star -.->|Выгрузка| sheets["Google Таблицы"]
+
+    classDef storage fill:#dbeafe,stroke:#2563eb,color:#172554
+    classDef client fill:#dcfce7,stroke:#16a34a,color:#14532d
+    classDef optional fill:#fef3c7,stroke:#d97706,color:#78350f
+    class stg,meta,star storage
+    class qr,manual,bank,app client
+    class gpt,sheets optional
+```
+
+Покупка видна в истории сразу после сохранения в `stg`. Когда фоновая обработка завершится, при следующем обновлении истории приложение получит из `star` уточнённые названия и категории. Пунктиром показаны необязательные интеграции.
+
 ## Сервер и дополнительные возможности
 
 - **Обработка покупок** запускается автоматически. Сервер очищает названия магазинов и товаров, применяет сохранённые категории и передаёт новые названия в GPT, если задан ключ. [Настройка GPT и Google Таблиц](FAMILY.md#обработка-покупок).
