@@ -14,3 +14,4 @@ android/.idea/
 /secrets/
 
 *.egg-info/
+/AGENTS.md
