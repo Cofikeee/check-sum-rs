@@ -14,6 +14,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
@@ -116,16 +117,22 @@ final class ReceiptView {
 
     private static String caption(JSONObject row, boolean original) {
         String time = name(row, "purchased", "", original).replace(' ', 'T');
-        if (time.length() >= 16) {
+        if (time.isEmpty() && row.has("offline_id")) {
+            time = "Дата после проверки чека";
+        } else if (time.length() >= 10) {
             try {
-                time = LocalDateTime.parse(time.substring(0, 16))
-                        .format(DateTimeFormatter.ofPattern("dd.MM · HH:mm", RU));
+                // Older cached manual and bank entries include the import time.
+                if (time.length() < 16 || row.optBoolean("manual") || row.optBoolean("bank")) {
+                    time = LocalDate.parse(time.substring(0, 10)).format(DateTimeFormatter.ofPattern("dd.MM", RU));
+                } else {
+                    time = LocalDateTime.parse(time.substring(0, 16))
+                            .format(DateTimeFormatter.ofPattern("dd.MM · HH:mm", RU));
+                }
             } catch (DateTimeParseException ignored) {
                 // Keep a non-standard timestamp from an older import readable.
                 time = time.replace('T', ' ');
             }
         }
-        if (row.optBoolean("bank")) time = time.split(" · ")[0];
         String member = text(row, "member", "");
         return time + (member.isEmpty() ? "" : "  ·  " + member)
                 + (row.optBoolean("bank") ? "  ·  по карте" : row.optBoolean("manual") ? "  ·  вручную" : "");

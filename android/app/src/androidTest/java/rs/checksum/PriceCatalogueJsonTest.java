@@ -66,18 +66,24 @@ public final class PriceCatalogueJsonTest extends TestCase {
         assertFalse(garlic.comparable());
     }
 
-    public void testHiddenProductAndImportTimeRoundTripFromCache() throws Exception {
+    public void testHiddenProductUsesLatestPurchaseEvenWhenImportedLater() throws Exception {
         JSONObject data = new JSONObject("{as_of:'2026-12-22',catalogue:[{key:'key',version:0,"
                 + "name:'MLEKO',shop:'Lidl',kind:null,brand:null,variant:null,group:null,hidden:true,"
                 + "hidden_at:'2026-12-22T10:30:25.123456+01:00',"
                 + "added_at:'2026-12-21T18:05:06.123456+01:00',unit:null,size:null,measured:false,"
-                + "history:[{date:'2026-12-02',price:null,pack_price:'90'}]}]}");
+                + "history:[{date:'2026-12-02',price:null,pack_price:'90'},"
+                + "{date:'2026-12-12',price:null,pack_price:'105'}]}]}");
         PriceCatalogue catalogue = PriceCatalogue.read(new JSONObject(data.toString()));
         assertEquals(1, catalogue.find(false, "").hiddenCount());
         assertTrue(catalogue.find(false, "").unknown().isEmpty());
         var item = catalogue.review(null, false, "Lidl", true, PriceCatalogue.Order.NEWEST_FIRST).get(0);
-        assertEquals("2026-12-21", item.added().toLocalDate().toString());
         assertEquals("2026-12-22T10:30:25.123456+01:00", catalogue.hiddenAt(item).toString());
-        assertEquals("2026-12-02", item.last().date().toString());
+        assertEquals("2026-12-12", item.last().date().toString());
+        data.getJSONArray("catalogue").put(new JSONObject("{key:'other',version:0,name:'CAJ',shop:'Lidl',"
+                + "hidden:true,measured:false,added_at:'2026-12-22T11:00:00+01:00',"
+                + "history:[{date:'2026-12-08',price:null,pack_price:'90'}]}"));
+        PriceCatalogue cached = PriceCatalogue.read(data);
+        assertEquals("MLEKO", cached.review(null, true, "", true, PriceCatalogue.Order.NEWEST_FIRST).get(0).name());
+        assertEquals("CAJ", cached.review(null, true, "", true, PriceCatalogue.Order.OLDEST_FIRST).get(0).name());
     }
 }

@@ -38,7 +38,7 @@ public final class OfflineHistoryTest extends TestCase {
         JSONObject data = project(history(), manual);
         assertEquals("120.02", data.getString("total"));
         JSONObject first = data.getJSONArray("entries").getJSONObject(0);
-        assertEquals("2026-12-09T09:01:00", first.getString("purchased"));
+        assertEquals("2026-12-09", first.getString("purchased"));
         assertEquals("Вода", first.getJSONArray("items").getJSONObject(0).getString("name"));
         JSONObject downloaded = history();
         downloaded.getJSONArray("entries").getJSONObject(0).put("request_id", ID);
@@ -75,14 +75,19 @@ public final class OfflineHistoryTest extends TestCase {
         JSONObject scan = action("scan", new JSONObject());
         JSONObject projected = project(history(), scan);
         assertEquals(2, projected.getJSONArray("entries").length());
+        assertTrue(projected.getJSONArray("entries").getJSONObject(1).isNull("purchased"));
         assertEquals("95", projected.getString("total"));
         JSONObject chat = action("chat/purchases", new JSONObject("{merchant:'Кафе',"
                 + "purchased:'2026-12-10',amount:'12',currency:'EUR',items:[{name:'Обед',amount:'12'}]}"));
         projected = project(history(), chat);
         assertEquals("95", projected.getString("total"));
         JSONObject row = projected.getJSONArray("entries").getJSONObject(0);
+        assertEquals("2026-12-10", row.getString("purchased"));
         assertTrue(row.getString("offline_status").contains("12 EUR"));
         assertFalse(row.getJSONArray("items").getJSONObject(0).has("amount"));
+        chat.getJSONObject("body").put("clock", "16:46:13");
+        assertEquals("2026-12-10T16:46:13", project(history(), chat).getJSONArray("entries")
+                .getJSONObject(0).getString("purchased"));
     }
 
     public void testStatementDuplicateRowsCountOnceAndOnlyInTheirMonth() throws Exception {
@@ -95,6 +100,7 @@ public final class OfflineHistoryTest extends TestCase {
         JSONObject december = project(history(), statement);
         assertEquals("169", december.getString("total"));
         assertEquals(2, december.getJSONArray("entries").length());
+        assertEquals("2026-12-16", december.getJSONArray("entries").getJSONObject(0).getString("purchased"));
         assertEquals("74", OfflineHistory.project(DEC.plusMonths(1), null, sync(), new JSONArray().put(statement))
                 .getString("total"));
     }

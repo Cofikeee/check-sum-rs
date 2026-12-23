@@ -220,15 +220,7 @@ final class PriceDialog {
         ui.label(card, "Данные на " + date(catalogue.asOf), 13, ui.muted, false);
         periodChoice(card);
         Results results = catalogue.find(all, filter);
-        if (!results.unknown().isEmpty() || results.hiddenCount() > 0) {
-            LinearLayout row = line(card);
-            ui.expand(ui.label(row, "Уточнить · " + results.unknown().size(), 15, ui.accent, true));
-            if (results.hiddenCount() > 0)
-                ui.label(row, "Скрытые · " + results.hiddenCount() + "  ", 13, ui.muted, false);
-            ui.label(row, "›", 22, ui.accent, false);
-            row.setFocusable(true);
-            row.setOnClickListener(v -> openReview(null));
-        }
+        reviewActions(card, null, results.unknown().size(), results.hiddenCount());
         if (results.groups().isEmpty()) {
             ui.gap(card, 10);
             String message = all ? "Нет подходящих товаров для сравнения."
@@ -393,10 +385,38 @@ final class PriceDialog {
         detail.render();
     }
 
-    private void openReview(Group group) {
+    private void reviewActions(LinearLayout card, Group group, int pending, int hidden) {
+        if (pending == 0 && hidden == 0) return;
+        LinearLayout row = group == null ? line(card) : ui.box(card, true);
+        // Keep the full row height tappable, including the padding and trailing chevron.
+        row.setPadding(0, 0, 0, 0);
+        String title = (group == null ? "Уточнить · " : "Уточнить фасовку · ") + pending;
+        TextView action = ui.label(row, title, group == null ? 15 : 14, ui.accent, true);
+        ui.expand(action);
+        action.setGravity(Gravity.CENTER_VERTICAL);
+        action.setMinimumHeight(ui.dp(48));
+        if (group == null) action.setPadding(0, ui.dp(9), 0, ui.dp(3));
+        action.setFocusable(true);
+        action.setOnClickListener(v -> openReview(group, false));
+
+        LinearLayout end = ui.box(row, true);
+        end.setMinimumHeight(ui.dp(48));
+        if (group == null) end.setPadding(0, ui.dp(9), 0, ui.dp(3));
+        if (hidden > 0) {
+            ui.label(end, "Скрытые · " + hidden + "  ", 13, ui.muted, false);
+            end.setFocusable(true);
+            end.setOnClickListener(v -> openReview(group, true));
+        } else {
+            end.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            end.setOnClickListener(v -> action.performClick());
+        }
+        ui.label(end, "›", 22, ui.accent, false).setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+    }
+
+    private void openReview(Group group, boolean hidden) {
         owner.getSystemService(InputMethodManager.class).hideSoftInputFromWindow(query.getWindowToken(), 0);
         String initial = group == null ? query.getText().toString() : "";
-        PriceReview page = new PriceReview(owner, ui, catalogue, group, all, initial, saving,
+        PriceReview page = new PriceReview(owner, ui, catalogue, group, all, hidden, initial, saving,
                 item -> new PriceEditor(owner, ui, api, executor).show(item, catalogue, () -> {
                     if (active()) load();
                 }), this::visibility, this::showReceipts);
@@ -474,14 +494,8 @@ final class PriceDialog {
             ui.label(card, selection.title, 19, ui.ink, true);
             ui.label(card, "Последняя покупка каждого варианта", 13, ui.muted, false);
             periodChoice(card);
-            List<Item> pending = catalogue.incomplete(selection, all);
-            if (!pending.isEmpty() || !catalogue.review(selection, all, "", true, null).isEmpty()) {
-                TextView action = ui.label(card, "Уточнить фасовку · " + pending.size() + "  ›", 14, ui.accent, true);
-                action.setGravity(Gravity.CENTER_VERTICAL);
-                action.setFocusable(true);
-                action.setMinimumHeight(ui.dp(48));
-                action.setOnClickListener(v -> openReview(selection));
-            }
+            reviewActions(card, selection, catalogue.incomplete(selection, all).size(),
+                    catalogue.review(selection, all, "", true, null).size());
             List<Item> items = catalogue.items(selection, all);
             if (items.isEmpty()) {
                 empty(card);

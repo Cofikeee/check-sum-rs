@@ -89,13 +89,16 @@ final class OfflineHistory {
                                        JSONObject base, String status) throws JSONException {
         String id = action.getString("id");
         long local = UUID.fromString(body.optString("request_id", id)).getMostSignificantBits() | Long.MIN_VALUE;
-        String created = action.getString("created");
         String path = action.getString("path");
-        String date = body.optString("purchased", created.substring(0, 10));
-        String time = !body.isNull("clock") ? body.getString("clock") : created.substring(11);
         JSONObject row = new JSONObject().put("id", local).put("offline_id", id)
-                .put("purchased", date + "T" + time).put("member", base.optString("member"))
+                .put("member", base.optString("member"))
                 .put("payment", body.opt("payment")).put("number", body.opt("number"));
+        // The purchase date of a queued QR scan is unknown until verification.
+        if (!body.isNull("purchased")) {
+            String purchased = body.getString("purchased");
+            if (!body.isNull("clock")) purchased += "T" + body.getString("clock");
+            row.put("purchased", purchased);
+        }
         String shop = body.optString("merchant", "QR-чек");
         String currency = body.optString("currency", "RSD");
         JSONArray items = new JSONArray();

@@ -12,7 +12,6 @@ import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.BaseAdapter;
-import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
@@ -47,16 +46,17 @@ final class PriceReview {
     private final TextView title, period, sort, empty;
     private final EditText query;
     private final ListView list;
-    private final Button switchList;
+    private final boolean hidden;
     final AlertDialog dialog;
     private PriceCatalogue catalogue;
     private List<Item> items = Collections.emptyList();
-    private boolean all, hidden;
+    private boolean all;
     private Order order;
 
-    PriceReview(Activity owner, Ui ui, PriceCatalogue catalogue, Group group, boolean all, String initial,
+    PriceReview(Activity owner, Ui ui, PriceCatalogue catalogue, Group group, boolean all, boolean hidden, String initial,
                 Set<String> saving, Consumer<Item> edit, BiConsumer<Item, Boolean> change, Consumer<Item> receipts) {
         this.owner = owner;
+        this.hidden = hidden;
         preferences = owner.getSharedPreferences("appearance", Activity.MODE_PRIVATE);
         order = savedOrder();
         this.ui = ui;
@@ -106,20 +106,11 @@ final class PriceReview {
         list.setEmptyView(empty);
         list.setAdapter(adapter);
 
-        dialog = new AlertDialog.Builder(owner).setView(content)
-                .setNegativeButton("Скрытые", null).setPositiveButton("Закрыть", null).create();
+        dialog = new AlertDialog.Builder(owner).setView(content).setPositiveButton("Закрыть", null).create();
         dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
                 | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         dialog.show();
-        switchList = dialog.getButton(AlertDialog.BUTTON_NEGATIVE);
-        switchList.setAllCaps(false);
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setAllCaps(false);
-        switchList.setOnClickListener(v -> {
-            dismissKeyboard();
-            hidden = !hidden;
-            order = savedOrder();
-            render(true);
-        });
         query.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
@@ -191,7 +182,6 @@ final class PriceReview {
         period.setText(all ? "Всё время ▾" : "90 дней ▾");
         sort.setText(order.title);
         sort.setContentDescription("Сортировка · " + order.label);
-        switchList.setText(hidden ? "К списку" : "Скрытые");
         if (!search.isEmpty()) empty.setText("Ничего не найдено. Попробуй другие слова или сбрось поиск.");
         else if (!all) empty.setText(hidden ? "За 90 дней скрытых товаров нет." : "За 90 дней нечего уточнять.");
         else empty.setText(hidden ? "Здесь появятся скрытые товары." : "В этом списке больше нет товаров.");
@@ -253,13 +243,10 @@ final class PriceReview {
         void bind(Item entry) {
             item = entry;
             name.setText(item.name());
-            String date;
-            if (hidden && order != Order.NEWEST_FIRST && order != Order.OLDEST_FIRST) {
+            String date = "покупка " + PriceText.date(item.last().date());
+            if (order == Order.LAST_HIDDEN || order == Order.FIRST_HIDDEN) {
                 OffsetDateTime time = catalogue.hiddenAt(item);
-                date = time == null ? "дата скрытия неизвестна" : "скрыт " + time.format(HIDDEN_TIME);
-            } else {
-                date = item.addedAt() == null ? PriceText.date(item.last().date())
-                        : "добавлен " + PriceText.date(item.addedAt().toLocalDate());
+                date += time == null ? "\nДата скрытия неизвестна" : "\nСкрыт " + time.format(HIDDEN_TIME);
             }
             shop.setText(owner.getString(R.string.review_shop_date,
                     item.shop().isEmpty() ? "Без магазина" : item.shop(), date));

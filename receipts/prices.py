@@ -259,18 +259,16 @@ def published_rows(db):
                         (upper(trim(i.shop_source)), upper(trim(i.merchant_name_source)))
                END AS has_product,
                f.source_type, f.id, f.receipt_id, f.name_source, f.unit_price,
-               raw.unit AS receipt_unit, raw.name_source AS receipt_name,
-               coalesce(nullif(r.first_seen_at, ''), nullif(i.created_at, ''))::timestamptz AS added_at
+               raw.unit AS receipt_unit, raw.name_source AS receipt_name
         FROM star.f_purchase f
         LEFT JOIN stg.receipt_items raw ON f.source_type = 'receipt' AND raw.id = f.id
-        LEFT JOIN stg.receipts r ON r.id = raw.receipt_id
         LEFT JOIN stg.card_entries c ON f.source_type = 'manual' AND f.id = c.input_id
         LEFT JOIN stg.effective_input_entries i ON f.source_type = 'manual' AND f.id = i.id
         WHERE f.currency = 'RSD'
         UNION ALL
         SELECT r.receipt_date, NULL, NULL, NULL, NULL,
                r.total - coalesce(sum(f.line_total), 0), NULL, NULL, false, 'adjustment', r.id,
-               NULL, NULL, NULL, NULL, NULL, NULL
+               NULL, NULL, NULL, NULL, NULL
         FROM star.d_receipt r
         LEFT JOIN star.f_purchase f ON f.source_type = 'receipt' AND f.receipt_id = r.id
         WHERE r.currency = 'RSD'

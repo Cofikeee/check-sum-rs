@@ -452,7 +452,7 @@ def test_receipt_evidence_separates_sold_packs_from_contents_and_missing_units(c
     assert milk["last_purchase"]["quantity"] == "2" and milk["last_purchase"]["unit"] == "kom"
     assert milk["size"] == "0.968" and milk["history"][0]["price"] == "152.89"
     assert fresh["size"] is None and fresh["last_purchase"]["unit_price"] == "124.99"
-    assert garlic["last_purchase"] == dict(quantity="0.138", unit="kg", unit_price="499.99",
+    assert garlic["last_purchase"] == dict(date="2025-02-01", quantity="0.138", unit="kg", unit_price="499.99",
                                             total="69.00", category="Овощи")
     assert garlic["weight_option"] and garlic["measured"] and garlic["size"] == "1"
     assert garlic["history"][0]["price"] == "499.99" and garlic["history"][0]["pack_price"] is None
@@ -545,8 +545,7 @@ def test_produce_weight_respects_printed_sizes_explicit_units_and_prior_edits():
     assert not produce_weights(None, [row], labels={}, settings=settings)
 
 
-def test_added_at_is_first_import_not_purchase_or_rebuild(ledger, client):
-    from datetime import datetime
+def test_last_purchase_uses_receipt_or_payment_date_regardless_of_import_and_rebuild(ledger, client):
     with psycopg.connect(ledger.database_url) as db:
         db.execute("""
             INSERT INTO stg.receipts(merchant_name_source, receipt_datetime, gross_total, first_seen_at, last_seen_at)
@@ -564,9 +563,13 @@ def test_added_at_is_first_import_not_purchase_or_rebuild(ledger, client):
         rebuild(db)
     items = client.get(GET, headers=auth()).json()["catalogue"]
     milk, tea = items
-    assert datetime.fromisoformat(milk["added_at"]) == datetime.fromisoformat("2025-02-03T10:30:00+00:00")
-    assert datetime.fromisoformat(tea["added_at"]) == datetime.fromisoformat("2025-02-07T11:00:00+00:00")
-    assert milk["history"][-1]["date"] == "2025-02-02"
+    assert all("added_at" not in item for item in items)
+    assert milk["last_purchase"]["date"] == milk["history"][-1]["date"] == "2025-02-02"
+    assert milk["last_purchase"]["total"] == "135.00"
+    assert tea["last_purchase"]["date"] == "2025-01-30"
+    january = client.get("/v1/history?month=2025-01", headers=auth()).json()["entries"]
+    assert january[0]["purchased"] == january[0]["purchased_source"] == "2025-01-30"
+    assert january[1]["purchased"].startswith("2025-01-01")
     with psycopg.connect(ledger.database_url) as db:
         rebuild(db)
     assert client.get(GET, headers=auth()).json()["catalogue"] == items

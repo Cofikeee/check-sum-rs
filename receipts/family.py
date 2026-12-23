@@ -193,9 +193,9 @@ class FamilyLedger:
                        fiscal_receipt_number AS number, gross_total::text AS amount, r.amount_source,
                        m.input_id IS NOT NULL AS linked_card,
                        to_char(r.purchase_date, 'YYYY-MM-DD') ||
-                           to_char(coalesce(nullif(receipt_datetime, ''), first_seen_at)::timestamptz,
-                                   '"T"HH24:MI:SS') AS purchased,
-                       to_char(coalesce(nullif(receipt_datetime, ''), first_seen_at)::timestamptz,
+                           coalesce(to_char(nullif(receipt_datetime, '')::timestamptz,
+                                            '"T"HH24:MI:SS'), '') AS purchased,
+                       to_char(nullif(receipt_datetime, '')::timestamptz,
                                'YYYY-MM-DD"T"HH24:MI:SS') AS purchased_source, tax_total AS tax
                 FROM effective_receipts r
                 LEFT JOIN family_entries f ON f.receipt_id = r.id
@@ -219,10 +219,8 @@ class FamilyLedger:
                        c.rate_date, c.rsd_rate::text,
                        CASE WHEN currency = 'EUR' THEN fx.line_total ELSE coalesce(cost, f.amount) END::text AS amount,
                        coalesce(i.amount_source, f.amount)::text AS amount_source, i.currency_source,
-                       to_char(i.purchase_date, 'YYYY-MM-DD') ||
-                           to_char(created_at::timestamptz, '"T"HH24:MI:SS') AS purchased,
-                       to_char(coalesce(i.date_source, created_at::timestamptz::date), 'YYYY-MM-DD') ||
-                           to_char(created_at::timestamptz, '"T"HH24:MI:SS') AS purchased_source,
+                       to_char(i.purchase_date, 'YYYY-MM-DD') AS purchased,
+                       to_char(i.date_source, 'YYYY-MM-DD') AS purchased_source,
                        i.original_name AS name_source, i.name_edit, i.quantity, i.unit, i.category_id,
                        nullif(trim(i.quantity), '')::numeric AS quantity_value, i.price_source::text,
                        CASE WHEN currency = 'EUR' THEN fx.unit_price ELSE i.unit_price END::text AS price

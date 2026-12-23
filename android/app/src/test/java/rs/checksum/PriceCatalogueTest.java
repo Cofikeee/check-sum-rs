@@ -44,6 +44,27 @@ public final class PriceCatalogueTest {
         assertTrue(PriceCatalogue.rank(items, "Pilos", "Maxi", false).isEmpty());
     }
 
+    @Test public void groupsRankByVisibleVariantCountThenTitleAcrossPeriodsAndSearch() {
+        Item water = item("A", "Lidl", "Вода", "", "", "", "l", "1", "70", "70", 1);
+        Item water2 = item("B", "DIS", "Вода", "", "", "", "l", "1", "80", "80", 1);
+        Item oldWater = item("C", "Maxi", "Вода", "", "", "", "l", "1", "60", "60", 90);
+        Item manual = item("D", "Lidl", "Квас", "", "", "Напитки", "l", "1", "110", "110", 1);
+        Item manual2 = item("E", "DIS", "Морс", "", "", "Напитки", "l", "1", "100", "100", 1);
+        Item juice = item("F", "Lidl", "Сок", "", "", "", "l", "1", "140", "140", 1);
+        Item juice2 = item("G", "DIS", "Сок", "", "", "", "l", "1", "150", "150", 1);
+        Item juice3 = item("H", "Maxi", "Сок", "", "", "", "l", "1", "130", "130", 1);
+        Item unknown = item("I", "Lidl", "Вода", "", "", "", "l", null, null, "80", 1);
+        PriceCatalogue data = new PriceCatalogue(TODAY, List.of(manual, manual2, juice, juice2, juice3,
+                water, water2, oldWater, unknown));
+        for (String query : List.of("", "Lidl")) {
+            var recent = data.find(false, query).groups();
+            assertEquals(List.of("Сок", "Вода", "Напитки"), recent.stream().map(g -> g.title).toList());
+            assertEquals(List.of(3, 2, 2), recent.stream().map(g -> g.items.size()).toList());
+            var all = data.find(true, query).groups();
+            assertEquals(List.of("Вода", "Сок", "Напитки"), all.stream().map(g -> g.title).toList());
+        }
+    }
+
     @Test public void milkSearchKeepsTheTwoKindsSeparateAcrossLanguages() {
         Item fresh = item("SV. ML.", "Lidl", "Sveže mleko", "", "", "", "l", "1", "110", "110", 0);
         Item shelf = item("UHT", "Maxi", "Mleko", "", "", "", "l", "1", "99", "99", 0);
@@ -156,7 +177,7 @@ public final class PriceCatalogueTest {
                 new BigDecimal("296"), "Молочные продукты");
         assertEquals("2 шт. × 148,00 = 296,00 RSD", bottles.line());
         Item pack = new Item("key", 1, "Milk", "Shop", "Молоко", "", "", "", "l", milk.size(),
-                false, milk.history(), bottles, false, null);
+                false, milk.history(), bottles, false);
         assertEquals("Всего 1,936 л · 152,89 RSD/л", pack.comparison());
         var loose = new PriceCatalogue.Sale(new BigDecimal("0.138"), "", new BigDecimal("499.99"),
                 new BigDecimal("69"), "Овощи");
@@ -169,32 +190,32 @@ public final class PriceCatalogueTest {
                 BigDecimal.valueOf(100), "").line());
     }
 
-    private static Item draft(String key, String name, String shop, int daysAgo, String added) {
+    private static Item draft(String key, String name, String shop, int daysAgo) {
         Point point = new Point(TODAY.minusDays(daysAgo), null, BigDecimal.valueOf(120));
         var sale = new PriceCatalogue.Sale(BigDecimal.ONE, "kom", BigDecimal.valueOf(120),
                 BigDecimal.valueOf(120), "Молочные продукты");
         return new Item(key, 1, name, shop, "Sveže mleko", "Pilos", "2,8%", "", "l", null,
-                false, List.of(point), sale, false, OffsetDateTime.parse(added));
+                false, List.of(point), sale, false);
     }
 
-    @Test public void reviewSearchUsesEveryWordAndSortsByImportTimeIndependentlyOfPurchases() {
-        Item b = draft("b", "Beta", "Lidl", 0, "2026-12-20T11:00:00+01:00");
-        Item a = draft("a", "Alpha", "DIS", 4, "2026-12-21T10:15:00+01:00");
-        Item c = draft("c", "Charlie", "Lidl", 6, "2026-12-21T10:20:00+01:00");
+    @Test public void reviewSearchUsesEveryWordAndSortsByLatestPurchase() {
+        Item b = draft("b", "Beta", "Lidl", 0);
+        Item a = draft("a", "Alpha", "DIS", 4);
+        Item c = draft("c", "Charlie", "Lidl", 6);
         PriceCatalogue data = new PriceCatalogue(TODAY, List.of(b, a, c));
-        assertEquals(List.of(c, a, b), data.review(null, true, "", false, Order.NEWEST_FIRST));
-        assertEquals(List.of(b, a, c), data.review(null, true, "", false, Order.OLDEST_FIRST));
+        assertEquals(List.of(b, a, c), data.review(null, true, "", false, Order.NEWEST_FIRST));
+        assertEquals(List.of(c, a, b), data.review(null, true, "", false, Order.OLDEST_FIRST));
         assertEquals(List.of(a, b, c), data.review(null, true, "", false, Order.NAME_ASC));
         assertEquals(List.of(c, b, a), data.review(null, true, "", false, Order.NAME_DESC));
-        assertEquals(List.of(c, b), data.review(null, true, " МОЛОКО   lidl  2.8 ", false, Order.NEWEST_FIRST));
+        assertEquals(List.of(b, c), data.review(null, true, " МОЛОКО   lidl  2.8 ", false, Order.NEWEST_FIRST));
         assertEquals(List.of(a), data.review(null, false, "pilos молочные dis alp", false, Order.NAME_ASC));
         assertEquals(List.of(c), data.review(null, true, "sveze charl", false, Order.NAME_DESC));
         assertTrue(data.review(null, false, "alpha lidl", false, Order.NAME_DESC).isEmpty());
     }
 
     @Test public void onlyTheSelectedVariantIsHiddenAndRemainsAccessibleWhenNothingIsVisible() {
-        Item one = draft("one", "MILK", "Maxi", 0, "2026-12-21T10:15:00+01:00");
-        Item two = draft("two", "MILK", "Lidl", 95, "2026-12-21T10:30:00+01:00");
+        Item one = draft("one", "MILK", "Maxi", 0);
+        Item two = draft("two", "MILK", "Lidl", 95);
         Item known = item("Fresh", "Shop", "Sveže mleko", "", "", "", "l", "1", "100", "100", 0);
         PriceCatalogue data = new PriceCatalogue(TODAY, List.of(one, two, known));
         Group group = data.find(false, "").groups().get(0);
@@ -214,9 +235,9 @@ public final class PriceCatalogueTest {
     }
 
     @Test public void reviewOrdersByDistinctReceiptCountAndKeepsTheDisplayedCount() {
-        Item once = draft("a", "Alpha", "Lidl", 2, "2026-12-21T09:30:00+01:00");
-        Item twice = draft("b", "Beta", "Maxi", 1, "2026-12-20T09:30:00+01:00");
-        Item old = draft("c", "Other", "Lidl", 99, "2026-08-10T12:00:00Z");
+        Item once = draft("a", "Alpha", "Lidl", 2);
+        Item twice = draft("b", "Beta", "Maxi", 1);
+        Item old = draft("c", "Other", "Lidl", 99);
         PriceCatalogue data = new PriceCatalogue(TODAY, List.of(once, twice, old));
         for (int n = 1; n <= 3; n++) {
             data.links.add(once, "a", new PriceLinks.Line(false, 1, n), once.last(), BigDecimal.ONE);
@@ -239,9 +260,9 @@ public final class PriceCatalogueTest {
     }
 
     @Test public void hiddenOrdersUseActualInstantsWithUnknownDatesLastAndRespectRestore() {
-        Item a = draft("a", "Alpha", "Lidl", 0, "2026-12-21T09:30:00+01:00");
-        Item b = draft("b", "Beta", "Lidl", 1, "2026-12-20T09:30:00+01:00");
-        Item old = draft("c", "Cached", "Maxi", 2, "2026-12-18T12:00:00Z");
+        Item a = draft("a", "Alpha", "Lidl", 0);
+        Item b = draft("b", "Beta", "Lidl", 1);
+        Item old = draft("c", "Cached", "Maxi", 2);
         PriceCatalogue data = new PriceCatalogue(TODAY, List.of(a, b, old));
         data.setHidden(a.key(), true, OffsetDateTime.parse("2026-12-22T12:00:01+01:00"));
         data.setHidden(b.key(), true, OffsetDateTime.parse("2026-12-22T11:00:03Z"));

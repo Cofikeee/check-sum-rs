@@ -8,7 +8,6 @@ import java.math.BigDecimal;
 import java.text.Collator;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -47,15 +46,10 @@ final class PriceCatalogue {
 
     record Item(String key, long version, String name, String shop, String kind, String brand,
                 String variant, String group, String unit, BigDecimal size, boolean measured,
-                List<Point> history, Sale sale, boolean weightOption, OffsetDateTime addedAt) {
+                List<Point> history, Sale sale, boolean weightOption) {
         Item(String key, long version, String name, String shop, String kind, String brand,
              String variant, String group, String unit, BigDecimal size, boolean measured, List<Point> history) {
-            this(key, version, name, shop, kind, brand, variant, group, unit, size, measured, history, null, false, null);
-        }
-
-        OffsetDateTime added() {
-            // Cached catalogues before 0.8.5 have no import timestamp.
-            return addedAt != null ? addedAt : history.get(0).date().atStartOfDay().atOffset(ZoneOffset.UTC);
+            this(key, version, name, shop, kind, brand, variant, group, unit, size, measured, history, null, false);
         }
 
         Point last() { return history.get(history.size() - 1); }
@@ -147,8 +141,8 @@ final class PriceCatalogue {
         FEWEST_RECEIPTS("По числу чеков ↑", "Сначала меньше чеков"),
         LAST_HIDDEN("По дате скрытия ↓", "Сначала недавно скрытые"),
         FIRST_HIDDEN("По дате скрытия ↑", "Сначала давно скрытые"),
-        NEWEST_FIRST("По дате добавления ↓", "Сначала недавно добавленные"),
-        OLDEST_FIRST("По дате добавления ↑", "Сначала давно добавленные"),
+        NEWEST_FIRST("По дате покупки ↓", "Сначала недавние покупки"),
+        OLDEST_FIRST("По дате покупки ↑", "Сначала давние покупки"),
         NAME_ASC("По названию ↑", "По названию · А–Я"),
         NAME_DESC("По названию ↓", "По названию · Я–А");
 
@@ -170,10 +164,9 @@ final class PriceCatalogue {
         }
 
         Comparator<Item> comparator(PriceCatalogue catalogue) {
-            Collator alphabet = Collator.getInstance(Ui.RU);
-            alphabet.setStrength(Collator.PRIMARY);
+            Collator alphabet = alphabet();
             Comparator<Item> byName = Comparator.comparing(Item::name, alphabet);
-            Comparator<Item> byDate = Comparator.comparing(Item::added, OffsetDateTime.timeLineOrder());
+            Comparator<Item> byDate = Comparator.comparing(item -> item.last().date());
             Comparator<Item> byCount = Comparator.comparingInt(catalogue.links::count);
             Comparator<OffsetDateTime> time = OffsetDateTime.timeLineOrder();
             Comparator<Item> sort = switch (this) {
@@ -248,8 +241,7 @@ final class PriceCatalogue {
             Item item = new Item(row.getString("key"), row.getLong("version"), row.getString("name"),
                     text(row, "shop"), text(row, "kind"), text(row, "brand"), text(row, "variant"),
                     text(row, "group"), text(row, "unit"), decimal(row, "size"), row.getBoolean("measured"), history, sale,
-                    row.optBoolean("weight_option"),
-                    row.isNull("added_at") ? null : OffsetDateTime.parse(row.getString("added_at")));
+                    row.optBoolean("weight_option"));
             items.add(item);
             String group = text(row, "receipt_group");
             for (int n = 0; !group.isEmpty() && n < points.length(); n++) {
@@ -276,6 +268,12 @@ final class PriceCatalogue {
         return unit.equals("kg") || unit.equals("l") || unit.equals("pcs");
     }
 
+    private static Collator alphabet() {
+        Collator alphabet = Collator.getInstance(Ui.RU);
+        alphabet.setStrength(Collator.PRIMARY);
+        return alphabet;
+    }
+
     private static Results collect(List<Item> items) {
         Map<Key, Group> byKind = new HashMap<>();
         List<Item> unknown = new ArrayList<>();
@@ -289,10 +287,9 @@ final class PriceCatalogue {
             byKind.computeIfAbsent(key, k -> new Group(item)).items.add(item);
         }
         List<Group> groups = new ArrayList<>(byKind.values());
-        // Put useful comparisons ahead of the long tail of one-off purchases.
-        groups.sort(Comparator.comparing((Group g) -> g.items.size() == 1)
-                .thenComparing(g -> !g.manual)
-                .thenComparing(g -> g.title, String.CASE_INSENSITIVE_ORDER).thenComparing(g -> g.unit));
+        groups.sort(Comparator.comparingInt((Group g) -> g.items.size()).reversed()
+                .thenComparing(g -> g.title, alphabet())
+                .thenComparing(g -> g.title).thenComparing(g -> g.unit).thenComparing(g -> g.manual));
         for (Group group : groups) group.items.sort(CHEAPEST);
         unknown.sort(NEWEST);
         return new Results(groups, unknown, 0);

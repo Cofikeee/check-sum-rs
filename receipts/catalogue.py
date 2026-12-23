@@ -96,7 +96,8 @@ def _last_purchase(row, weighed):
     from .family_analytics import LABELS
 
     unit_price = row["unit_price"]
-    return dict(quantity=_size(row["quantity"]), unit="kg" if weighed else _sold_unit(row),
+    return dict(date=row["purchase_date"].isoformat(), quantity=_size(row["quantity"]),
+                unit="kg" if weighed else _sold_unit(row),
                 unit_price=_money(unit_price) if unit_price is not None else None,
                 total=_money(row["line_total"]), category=LABELS.get(row["category_narrow"]))
 
@@ -375,11 +376,9 @@ def catalogue(db, rows, today):
             fields["size"] = "1" if weighed else _size(fields["size"])
             products[key] = dict(key=key, name=name, shop=row["shop_name"] or "Без магазина",
                                  version=version, measured=bool(measure) or weighed,
-                                 weight_option=choice is not None, history=[], added_at=None, **fields)
+                                 weight_option=choice is not None, history=[], **fields)
         product = products[key]
-        # Purchase dates can be backdated. Track the first actual import of this variant.
-        if row["added_at"] and (not product["added_at"] or row["added_at"] < product["added_at"]):
-            product["added_at"] = row["added_at"]
+        # published_rows is ordered by the effective purchase date, including edits.
         product["last_purchase"] = _last_purchase(row, weighed)
         sold = row["quantity"]
         cost = row["line_total"]
@@ -404,8 +403,6 @@ def catalogue(db, rows, today):
     # A group can contain 200 g packs, kilo packs and loose goods. Always
     # rank and label all variants using the same denominator.
     for product in products.values():
-        if product["added_at"]:
-            product["added_at"] = product["added_at"].isoformat()
         product["hidden"] = product["key"] in hidden and incomplete(product)
         if product["hidden"]:
             product["hidden_at"] = hidden[product["key"]].isoformat()
