@@ -16,11 +16,21 @@ import java.io.InputStream;
 /** Decode a bounded bitmap, correct camera orientation and strip location/EXIF data. */
 final class ChatPhoto {
     final Bitmap thumbnail;
-    final String jpeg;
+    final String jpeg, qr;
 
-    private ChatPhoto(Bitmap thumbnail, String jpeg) {
+    private ChatPhoto(Bitmap thumbnail, String jpeg, String qr) {
+        this.qr = qr;
         this.thumbnail = thumbnail;
         this.jpeg = jpeg;
+    }
+
+    static ChatPhoto restore(String jpeg, String qr) throws IOException {
+        byte[] bytes = Base64.decode(jpeg, Base64.NO_WRAP);
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inSampleSize = 4;
+        Bitmap thumb = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
+        if (thumb == null) throw new IOException();
+        return new ChatPhoto(thumb, jpeg, qr != null && ReceiptQrDecoder.isReceipt(qr) ? qr : null);
     }
 
     static ChatPhoto read(ContentResolver resolver, Uri uri) throws IOException {
@@ -45,6 +55,8 @@ final class ChatPhoto {
             bitmap = BitmapFactory.decodeStream(in, null, options);
         }
         if (bitmap == null) throw new IOException();
+        // Decode before downscaling and re-encoding dense fiscal codes.
+        String qr = new ReceiptQrDecoder().decode(bitmap);
         Matrix transform = new Matrix();
         float scale = Math.min(1f, 2048f / Math.max(bitmap.getWidth(), bitmap.getHeight()));
         transform.setScale(scale, scale);
@@ -69,6 +81,6 @@ final class ChatPhoto {
         Bitmap thumb = Bitmap.createScaledBitmap(ready, Math.max(1, Math.round(ready.getWidth() * ratio)),
                 Math.max(1, Math.round(ready.getHeight() * ratio)), true);
         if (ready != thumb) ready.recycle();
-        return new ChatPhoto(thumb, Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP));
+        return new ChatPhoto(thumb, Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP), qr);
     }
 }

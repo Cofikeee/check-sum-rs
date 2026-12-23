@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 import json
 import os
@@ -14,7 +14,13 @@ from pydantic import BaseModel, Field
 
 from .bank import RateUnavailable, Statement, import_statement
 from .chat import ChatMessage, respond
-from .chat_purchase import ChatPurchase
+from .chat_purchase import BELGRADE, ChatPurchase
+from .duplicates import Decision, resolve, review, warn_draft
+from .edits import EditPurchase, edit_purchase
+from .sync import manifest
+from .catalogue import CatalogueEdits, ProductVisibility
+from .prices import edit_catalogue, prices, set_visibility
+from .updates import android_release, download_apk
 from .usage import summary
 from .family import FamilyLedger
 from .family_backup import database_backup
@@ -29,9 +35,11 @@ class Scan(BaseModel):
 class DeletePurchase(BaseModel):
     id: int = Field(strict=True, gt=0, le=2**63 - 1)
     manual: bool = Field(strict=True)
+    version: int | None = Field(default=None, strict=True, ge=0, lt=2**63)
 
 
 class Purchase(BaseModel):
+    purchased: date | None = None
     request_id: UUID
     text: str = Field(min_length=1, max_length=500)
     amount: Decimal = Field(gt=0, max_digits=14, decimal_places=2)
@@ -68,6 +76,43 @@ def make_app(ledger: FamilyLedger, verifier: ReceiptVerificationClient, members:
     def history(month: str, member: str = Depends(authenticate)):
         return dict(ledger.history(parse_month(month)), member=member)
 
+    @app.get("/v1/sync")
+    def sync(since: str | None = None, member: str = Depends(authenticate)):
+        return manifest(ledger, since)
+
+    @app.get("/v1/prices")
+    def price_report(month: str, compare: bool = False, include_hidden: bool = False,
+                     member: str = Depends(authenticate)):
+        return prices(ledger, parse_month(month), compare=compare, include_hidden=include_hidden)
+
+    @app.post("/v1/prices/visibility")
+    def price_visibility(body: ProductVisibility, member: str = Depends(authenticate)):
+        return set_visibility(ledger, body)
+
+    @app.post("/v1/prices/catalogue")
+    def set_price_attributes(body: CatalogueEdits, member: str = Depends(authenticate)):
+        return edit_catalogue(ledger, body)
+
+    @app.get("/v1/duplicates")
+    def duplicates(member: str = Depends(authenticate)):
+        return review(ledger)
+
+    @app.post("/v1/duplicates/resolve")
+    def decide(body: Decision, member: str = Depends(authenticate)):
+        return resolve(ledger, body)
+
+    @app.post("/v1/purchases/edit")
+    def edit(body: EditPurchase, member: str = Depends(authenticate)):
+        return edit_purchase(ledger, member, body)
+
+    @app.get("/v1/android")
+    def release(member: str = Depends(authenticate)):
+        return android_release()
+
+    @app.get("/v1/android/apk")
+    def apk(member: str = Depends(authenticate)):
+        return download_apk()
+
     @app.get("/v1/usage")
     def usage(month: str, member: str = Depends(authenticate)):
         return summary(ledger.database_url, parse_month(month))
@@ -77,11 +122,16 @@ def make_app(ledger: FamilyLedger, verifier: ReceiptVerificationClient, members:
         if body.photo_id and ledger.has_photo(body.photo_id):
             return {"reply": "Этот чек уже есть в истории. Повторно не добавляю.",
                     "duplicate": True, "draft": None, "usd": None}
-        return respond(ledger.database_url, body)
+        result = respond(ledger.database_url, body)
+        if result["draft"]:
+            notice = warn_draft(ledger, ChatPurchase.model_validate(result["draft"]))
+            if notice:
+                result["warning"] = notice
+        return result
 
     @app.post("/v1/purchases/delete")
     def delete_purchase(body: DeletePurchase, member: str = Depends(authenticate)):
-        return {"deleted": ledger.delete_purchase(manual=body.manual, purchase_id=body.id)}
+        return {"deleted": ledger.delete_purchase(manual=body.manual, purchase_id=body.id, version=body.version)}
 
     @app.post("/v1/statement")
     def statement(body: Statement, member: str = Depends(authenticate)):
@@ -140,7 +190,9 @@ def make_app(ledger: FamilyLedger, verifier: ReceiptVerificationClient, members:
                 raise ValueError
         except (InputParseError, InvalidOperation, ValueError):
             raise HTTPException(400, "Проверь магазин, товар, единицу и количество")
-        return ledger.manual(member, body.request_id, draft, body.amount)
+        if body.purchased and not date(2000, 1, 1) <= body.purchased <= datetime.now(BELGRADE).date():
+            raise HTTPException(400, "Проверь дату покупки")
+        return ledger.manual(member, body.request_id, draft, body.amount, body.purchased)
 
     return app
 

@@ -36,19 +36,15 @@ final class Ui {
     Ui(Context context) {
         this.context = context;
         dark = isDark(context);
-        ink = dark ? 0xffe9e9ed : 0xff14352f;
-        muted = dark ? 0xffafb0b8 : 0xff536e68;
+        ink = dark ? 0xffe9ebe9 : 0xff14352f;
+        muted = dark ? 0xffb0b5b3 : 0xff536e68;
         accent = dark ? context.getColor(R.color.dark_accent) : GREEN;
         paper = dark ? context.getColor(R.color.dark_background) : 0xfff1f5f2;
         surface = dark ? context.getColor(R.color.dark_surface) : WHITE;
-        primary = dark ? 0xff425e89 : GREEN;
-        secondary = dark ? 0xff2b2c31 : MINT;
-        divider = dark ? 0xff38393e : 0xffdbe6e1;
-        value = dark ? 0xffd9dbe2 : accent;
-    }
-
-    static int guideColor(Context context) {
-        return isDark(context) ? 0xffdce7ff : MINT;
+        primary = GREEN;
+        secondary = dark ? 0xff2b2e2d : MINT;
+        divider = dark ? 0xff393d3b : 0xffdbe6e1;
+        value = dark ? 0xffd9dddb : accent;
     }
 
     int dp(int value) {

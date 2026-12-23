@@ -264,7 +264,7 @@ public final class ScannerActivity extends ComponentActivity {
             } catch (Exception ignored) {
                 // The camera can cancel metering when zooming or going into the background.
             }
-            showMarker(sharp ? Ui.guideColor(this) : 0xffffc56a);
+            showMarker(sharp ? Ui.MINT : 0xffffc56a);
             hint.setText(sharp ? "Фокус наведён" : "Отодвинь телефон и попробуй ещё раз");
         }, ContextCompat.getMainExecutor(this));
         marker.postDelayed(() -> {

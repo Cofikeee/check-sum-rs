@@ -1,5 +1,7 @@
 package rs.checksum;
 
+import android.graphics.Bitmap;
+import android.graphics.Rect;
 import androidx.camera.core.ImageProxy;
 
 import java.net.URI;
@@ -27,10 +29,21 @@ final class ReceiptQrDecoder {
         return null;
     }
 
+    String decode(Bitmap image) {
+        String match = null;
+        for (var result : reader.read(image, new Rect(0, 0, image.getWidth(), image.getHeight()), 0)) {
+            String value = result.getText();
+            if (value == null || !isReceipt(value.trim())) continue;
+            if (match != null && !match.equals(value.trim())) return null;
+            match = value.trim();
+        }
+        return match;
+    }
+
     static boolean isReceipt(String value) {
         try {
             URI uri = URI.create(value);
-            if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null
+            if (value.length() > 8192 || !"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null
                     || uri.getUserInfo() != null || uri.getFragment() != null
                     || (uri.getPort() != -1 && uri.getPort() != 443)) return false;
             String host = uri.getHost().toLowerCase(Locale.ROOT);

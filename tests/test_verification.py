@@ -70,3 +70,23 @@ def test_fetch_split_html_fields_and_enforce_limit(monkeypatch) -> None:
     client.max_response_bytes = 10
     with pytest.raises(VerificationError, match="too large"):
         client.fetch(url)
+
+
+def test_html_and_json_read_sale_unit_separately_from_product_size():
+    html = HTML.replace("Назив</th>", "Назив</th><th>Јединица мере</th>").replace(
+        "LOPTA UCL /KOM</td><td>1,00", "Badem</td><td>кг</td><td>0,250")
+    item, = VerificationParser().from_html(html, None, "text/html", 200).items
+    assert (item.quantity, item.unit, item.unit_price) == (Decimal("0.25"), "kg", Decimal("2799"))
+    items = VerificationParser()._items_from_mapping([
+        dict(name="Sir", quantity=200, unitOfMeasure="g"),
+        dict(name="Mleko 968ml", quantity=2, unit="KOM"),
+        dict(name="Sok [ML]", quantity=250, unitPrice=1),
+        dict(name="Brašno 1 KG", quantity=2, unitPrice=110),
+        dict(name="Kinder čokolada 100G/kg", quantity=1),
+        dict(name="Sveže mleko 3.2%", quantity=1, unitPrice=124.99),
+        dict(name="Luk", quantity="0,138 кг", unitPrice=499.99),
+        dict(name="Sok", quantity="500ml", unitPrice=0.3),
+        dict(name="Banane", quantity="2 g", unit="kg"),
+    ])
+    assert [item.unit for item in items] == ["g", "kom", "ml", None, None, None, "kg", "ml", None]
+    assert [item.quantity for item in items[-3:]] == [Decimal("0.138"), Decimal("500"), None]

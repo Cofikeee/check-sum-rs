@@ -21,6 +21,27 @@ public class BankPushTest {
         assertNotEquals(item, BankPush.parse("bank", "Market 123 Beograd", "-812.45 RSD. Покупка", WHEN + 60000));
     }
 
+    @Test public void stripsFreedomDomainSuffixWithoutRelaxingSensitiveFilters() {
+        String message = "-1,234.00 KZT. Игры и приложения";
+        var clean = BankPush.parse("bank", "Games.example.com", message, WHEN);
+        for (String separator : new String[]{" ", "\u00a0", "\u202f"}) {
+            String title = "Games.example.com" + separator + "1234567890";
+            var fields = BankPush.parse("bank", title, message, WHEN);
+            assertEquals(clean, fields);
+            assertEquals("1234.00", fields.get("amount"));
+            assertEquals("Games.example.com", fields.get("merchant"));
+            assertEquals("KZT", fields.get("currency"));
+            assertFalse(fields.toString().contains("1234567890"));
+            assertEquals(fields, BankPush.parse("bank", "Freedom", title + "\n" + message, WHEN));
+        }
+        for (String title : new String[]{"Market 1234567890", "Games.example.com 123456",
+                "Games.example.com 1234567812345678", "Карта 1234567890", "https://shop.org 1234567890",
+                "shop.org ****1234", "shop.org 1234567890 Код", "shop.org 1234567890 123456"}) {
+            assertNull(title, BankPush.parse("bank", title, message, WHEN));
+        }
+        assertNull(BankPush.parse("bank", "Games.example.com 1234567890", message + " Код 654321", WHEN));
+    }
+
     @Test public void ignoresSensitiveOrUnrelatedMessages() {
         for (String text : new String[]{"Код 123456", "+112.00 RSD", "112.00 RSD", "-50 RSD. Возврат",
                 "-300 RSD. Перевод", "-12 KZT. Код подтверждения", "-12 RSD. Отказ", "-0.00 RSD",

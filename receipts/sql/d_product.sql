@@ -5,7 +5,7 @@ with receipt_items as (
         item.name_source,
         item.unit,
         item.id as source_item_id
-    from stg.receipt_items as item
+    from stg.effective_receipt_items as item
     join star.d_receipt as receipt
         on receipt.id = item.receipt_id
 ),
@@ -16,7 +16,7 @@ manual_items as (
         input_entry.product_name_source as name_source,
         input_entry.unit,
         null::bigint as source_item_id
-    from stg.input_entries as input_entry
+    from stg.effective_input_entries as input_entry
     left join star.d_shop as shop
         on shop.name_normalized = {{ normalize_company_name('input_entry.merchant_name_source') }}
 ),

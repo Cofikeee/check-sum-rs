@@ -25,6 +25,12 @@ public class FreedomStatementTest {
                 FreedomStatement.parse(HEADER + ROW.replace("54321", "54322")).get(0).get("request_id"));
     }
 
+    @Test public void sameMerchantAsInPushWithoutNumericSuffix() {
+        var item = FreedomStatement.parse(HEADER + ROW.replace("LIDL 123", "Games.example.com 1234567890")).get(0);
+        assertEquals("Games.example.com", item.get("merchant"));
+        assertFalse(item.toString().contains("1234567890"));
+    }
+
     @Test public void rejectsIncompleteStatements() {
         assertThrows(IllegalArgumentException.class, () -> FreedomStatement.parse(HEADER + ROW + ROW.replace("SRB", "???")));
         assertThrows(IllegalArgumentException.class, () -> FreedomStatement.parse("other document"));

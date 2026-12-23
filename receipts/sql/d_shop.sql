@@ -1,12 +1,12 @@
 with shop_sources as (
     select merchant_name_source as name_source
-    from stg.receipts
+    from stg.effective_receipts
     where nullif(trim(merchant_name_source), '') is not null
 
     union all
 
     select merchant_name_source as name_source
-    from stg.input_entries
+    from stg.effective_input_entries
     where nullif(trim(merchant_name_source), '') is not null
 ),
 normalized as (

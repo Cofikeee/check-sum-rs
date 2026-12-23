@@ -31,6 +31,7 @@ final class MonthPager extends RecyclerView.Adapter<MonthPager.Page> {
     private final MonthCache<JSONObject> cache;
     private final Runnable chooseMonth;
     private final Runnable retry;
+    private final Consumer<YearMonth> prices;
     private final ViewPager2 view;
     private final Set<Integer> deferred = new HashSet<>();
     private YearMonth failed;
@@ -38,7 +39,8 @@ final class MonthPager extends RecyclerView.Adapter<MonthPager.Page> {
 
     MonthPager(LinearLayout root, Ui ui, ReceiptView receipts, MonthCache<JSONObject> cache,
                YearMonth initial, boolean summary, boolean shops, Consumer<YearMonth> select,
-               Runnable chooseMonth, Runnable retry) {
+               Runnable chooseMonth, Runnable retry, Consumer<YearMonth> prices) {
+        this.prices = prices;
         this.ui = ui;
         this.receipts = receipts;
         this.cache = cache;
@@ -208,6 +210,8 @@ final class MonthPager extends RecyclerView.Adapter<MonthPager.Page> {
             String caption = history != null ? "Всего за месяц  ·  записей " + entries.length()
                     : month.equals(failed) ? "Данные недоступны" : "Загружаем покупки…";
             ui.label(budget, caption, 14, MINT, false);
+            if (history != null && history.optBoolean("incomplete"))
+                ui.label(budget, "Часть данных ещё не загружена", 13, WHITE, false);
             if (history != null && history.optBoolean("pending")) {
                 ui.gap(budget, 8);
                 ui.label(budget, "Обновляем названия и категории…", 13, WHITE, false);
@@ -215,6 +219,10 @@ final class MonthPager extends RecyclerView.Adapter<MonthPager.Page> {
             ui.gap(box, 18);
             LinearLayout tabs = ui.box(box, true);
             ui.expand(ui.label(tabs, statistics ? "Расходы" : "История", 22, ui.ink, true));
+            if (statistics) {
+                ui.button(tabs, "Цены", false, () -> prices.accept(month));
+                tabs.addView(new android.view.View(box.getContext()), ui.dp(6), 1);
+            }
             ui.button(tabs, statistics ? "К чекам" : "Статистика", false, MonthPager.this::toggle);
         }
     }

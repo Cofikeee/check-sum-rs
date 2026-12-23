@@ -34,8 +34,8 @@ def classify(db, classifier):
     with db.cursor(row_factory=dict_row) as cur:
         products = cur.execute("""
             SELECT DISTINCT r.merchant_name_source AS shop, i.name_source AS name
-            FROM stg.receipt_items i JOIN stg.receipts r ON r.id = i.receipt_id
-            UNION SELECT merchant_name_source, product_name_source FROM stg.input_entries
+            FROM stg.effective_receipt_items i JOIN stg.effective_receipts r ON r.id = i.receipt_id
+            UNION SELECT merchant_name_source, product_name_source FROM stg.effective_input_entries
             ORDER BY 1, 2
         """).fetchall()
         # Use the category returned with the photo/text only for unseen products.
@@ -43,8 +43,8 @@ def classify(db, classifier):
         for row in cur.execute("""
             SELECT r.merchant_name_source AS shop, i.name_source AS name,
                    i.source_payload::jsonb ->> 'category_hint' AS hint
-            FROM stg.receipt_items i JOIN stg.receipts r ON r.id = i.receipt_id
-            WHERE r.qr_url IS NULL AND i.source_payload LIKE '%"category_hint"%'
+            FROM stg.effective_receipt_items i JOIN stg.effective_receipts r ON r.id = i.receipt_id
+            WHERE r.qr_url IS NULL AND i.name_edit IS NULL AND i.source_payload LIKE '%"category_hint"%'
             ORDER BY i.id
         """):
             if row["hint"] in CATEGORY_PAIRS:

@@ -10,6 +10,7 @@ import android.content.pm.PackageManager;
 import android.provider.Settings;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.Toast;
 
 import org.json.JSONObject;
 
@@ -55,7 +56,7 @@ final class BankSettings {
         ScrollView scroll = new ScrollView(owner);
         LinearLayout box = ui.box(scroll, false);
         ui.pad(box, 20, 10);
-        ui.label(box, "Android даёт доступ ко всем уведомлениям. Приложение читает только новые сообщения выбранного банка. Коды и переводы пропускаются.", 14, ui.muted, false);
+        ui.label(box, "Android даёт доступ ко всем уведомлениям. Приложение читает только уведомления выбранного банка. Коды и переводы пропускаются.", 14, ui.muted, false);
         ui.gap(box, 14);
         action(box, prefs.getString(LABEL, "Выбрать банк"), !selected, this::choose);
         if (selected) {
@@ -67,7 +68,7 @@ final class BankSettings {
             ui.gap(box, 12);
             ui.label(box, enabled ? "Автозапись" : "Режим проверки", 17, ui.ink, true);
             ui.label(box, enabled ? "Покупки отправляются в семейный бюджет. Если есть чек, учитывается только он."
-                    : "Последнее распознанное списание появится здесь. В режиме проверки данные остаются на телефоне.", 14, ui.muted, false);
+                    : "Покупки остаются на телефоне и не входят в бюджет. Нажми «Проверить», чтобы найти последнее списание в открытых уведомлениях банка.", 14, ui.muted, false);
             String last = prefs.getString(LAST, "");
             if (!last.isEmpty()) {
                 try {
@@ -97,8 +98,15 @@ final class BankSettings {
             }
             action(box, "Отключить банк", false, () -> change(null, null));
         }
+        boolean preview = selected && !enabled && granted();
         dialog = new AlertDialog.Builder(owner).setTitle("Уведомления банка").setView(scroll)
-                .setNegativeButton("Закрыть", null).setPositiveButton("Проверить", (d, i) -> show()).show();
+                .setNegativeButton("Закрыть", null).setPositiveButton(preview ? "Проверить" : "Обновить", (d, i) -> {
+                    if (preview) {
+                        String error = checkActive(prefs);
+                        if (error != null) Toast.makeText(owner, error, Toast.LENGTH_LONG).show();
+                    }
+                    show();
+                }).show();
     }
 
     private void action(LinearLayout box, String text, boolean primary, Runnable run) {

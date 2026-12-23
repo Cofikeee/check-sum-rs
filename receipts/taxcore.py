@@ -8,6 +8,7 @@ import re
 from typing import Any
 
 from .models import ParsedReceipt, ReceiptItemDraft
+from .packaging import sale_quantity, sale_unit
 
 
 class FiscalReceiptError(ValueError):
@@ -19,11 +20,6 @@ def _datetime(value: str | None) -> datetime | None:
         return None
     parsed = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
     return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
-
-
-def _unit(name: str) -> str | None:
-    match = re.search(r"/(KOM|KG|G|L|SET|M|ком\.?|кг|л)/", name, re.IGNORECASE)
-    return match.group(1).lower() if match else None
 
 
 def _receipt_decimal(value: Any) -> Decimal | None:
@@ -107,7 +103,7 @@ def parse_journal_items(journal: str) -> list[ReceiptItemDraft]:
             position=len(items) + 1,
             name_source=name,
             quantity=_receipt_decimal(values.group("quantity")),
-            unit=_unit(name),
+            unit=sale_unit(name),
             unit_price=_receipt_decimal(values.group("price")),
             line_total=_receipt_decimal(values.group("total")),
             tax_symbol=tax_symbol,
@@ -158,7 +154,9 @@ def parse_taxcore(payload: dict[str, Any], url: str | None) -> ParsedReceipt:
             continue
         position = len(items) + 1
         name = str(item.get("name") or "").strip() or f"Item {position}"
-        quantity = _receipt_decimal(item.get("quantity"))
+        quantity_text, unit = sale_quantity(item.get("quantity"), name, item.get("unitOfMeasure")
+                                           or item.get("measurementUnit") or item.get("unit") or item.get("uom"))
+        quantity = _receipt_decimal(quantity_text)
         unit_price = _receipt_decimal(item.get("unitPrice"))
         # TaxCore names the line amount totalAmount; keep totalPrice for older payloads.
         line_total = _receipt_decimal(
@@ -171,7 +169,7 @@ def parse_taxcore(payload: dict[str, Any], url: str | None) -> ParsedReceipt:
             position=position,
             name_source=name,
             quantity=quantity,
-            unit=_unit(name),
+            unit=unit,
             unit_price=unit_price,
             line_total=line_total,
             tax_symbol=str(labels[0]) if isinstance(labels, list) and labels else None,

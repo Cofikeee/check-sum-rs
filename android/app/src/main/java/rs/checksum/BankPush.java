@@ -22,6 +22,16 @@ final class BankPush {
     private static final Pattern SENSITIVE = Pattern.compile(
             "(?iu)\\d(?:[ -]?\\d){5,}|[*•]{2,}|https?://|@|\\||[\\r\\n]|баланс|balance|карта|карт[ые]|^freedom(?: bank| superapp)?$");
 
+    // Freedom appends a ten-digit terminal/contact number to some domain
+    // merchants. Strip it before privacy checks, storage and deduplication.
+    private static final Pattern DOMAIN_SUFFIX = Pattern.compile(
+            "(?i)^([a-z][a-z0-9-]*(?:\\.[a-z0-9-]+)*\\.[a-z]{2,24})[ \\u00a0\\u202f]+[0-9]{10}$");
+
+    static String merchant(String raw) {
+        Matcher match = DOMAIN_SUFFIX.matcher(raw);
+        return match.matches() ? match.group(1) : raw;
+    }
+
     static Map<String, String> parse(String bank, String title, String message, long timestamp) {
         if (title == null || message == null || timestamp <= 0 || title.length() > 120 || message.length() > 500)
             return null;
@@ -33,6 +43,7 @@ final class BankPush {
             name = text.substring(0, newline).trim();
             text = text.substring(newline + 1).trim();
         }
+        name = merchant(name);
         if (name.isEmpty() || name.length() > 120 || !name.codePoints().anyMatch(Character::isLetter)
                 || BLOCK.matcher(title + " " + message).find() || SENSITIVE.matcher(name).find()) return null;
         Matcher match = DEBIT.matcher(text);

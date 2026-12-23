@@ -36,6 +36,14 @@ public class MonthCacheTest {
         assertFalse(cache.fresh(december, 16));
     }
 
+    @Test public void diskReadStartedBeforeAnOfflineEditCannotReplaceTheNewProjection() {
+        MonthCache.Ticket first = cache.begin(december);
+        MonthCache.Ticket second = cache.begin(december, true);
+        assertTrue(first.cancelled);
+        assertFalse(cache.finish(december, first));
+        assertTrue(cache.finish(december, second));
+    }
+
     @Test public void jumpDropsDistantDataAndLogoutDiscardsAllHistory() {
         cache.put(december, "old", 1);
         MonthCache.Ticket old = cache.begin(january);

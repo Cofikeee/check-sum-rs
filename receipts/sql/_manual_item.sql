@@ -6,10 +6,8 @@ with prepared as (
         'manual'::text as source_type,
         shop.id as shop_id,
         shop.name_normalized as shop_name,
-        coalesce(
-            input_entry.purchase_date::date,
-            (nullif(trim(input_entry.created_at), '')::timestamptz at time zone 'UTC')::date
-        ) as purchase_date,
+        input_entry.purchase_date,
+        input_entry.category_id,
         upper(coalesce(input_entry.currency, 'RSD')) as source_currency,
         nullif(trim(input_entry.unit_price::text), '')::numeric as source_unit_price,
         nullif(trim(input_entry.cost::text), '')::numeric as source_cost,
@@ -20,7 +18,7 @@ with prepared as (
         nullif(trim(input_entry.created_at), '')::timestamptz as created_at
     from (
         select raw.*
-        from stg.input_entries as raw
+        from stg.effective_input_entries as raw
         where not exists (
             select 1 from stg.card_matches as matched where matched.input_id = raw.id
         )
@@ -34,10 +32,12 @@ with_product as (
         product.id as product_id,
         {{ trim_product_metadata('prepared.natural_name_source') }} as fallback_name_normalized,
         product.name_normalized as product_name_normalized,
-        coalesce(product.category_wide, 'OTHER') as category_wide,
-        coalesce(product.category_narrow, 'OTHER') as category_narrow,
-        coalesce(product.category_source, 'unclassified') as category_source,
-        coalesce(product.category_confidence, 0.0)::double precision as category_confidence,
+        coalesce(split_part(prepared.category_id, '/', 1), product.category_wide, 'OTHER') as category_wide,
+        coalesce(split_part(prepared.category_id, '/', 2), product.category_narrow, 'OTHER') as category_narrow,
+        case when prepared.category_id is not null then 'manual'
+             else coalesce(product.category_source, 'unclassified') end as category_source,
+        case when prepared.category_id is not null then 1.0
+             else coalesce(product.category_confidence, 0.0)::double precision end as category_confidence,
         'RSD'::text as currency,
         case when prepared.source_currency = 'EUR'
              then prepared.source_cost * fx.eur_rsd_rate_minus_3

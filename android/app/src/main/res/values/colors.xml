@@ -1,5 +1,8 @@
 <resources>
-    <color name="dark_background">#121214</color>
-    <color name="dark_surface">#1E1F22</color>
-    <color name="dark_accent">#ADC7F5</color>
+    <color name="brand_green">#105449</color>
+    <color name="dark_background">#121413</color>
+    <color name="dark_surface">#1E201F</color>
+    <color name="dark_accent">#9DD4BF</color>
+    <color name="light_selection">#44105449</color>
+    <color name="dark_selection">#559DD4BF</color>
 </resources>

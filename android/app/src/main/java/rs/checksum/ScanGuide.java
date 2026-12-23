@@ -13,7 +13,7 @@ final class ScanGuide extends View {
 
     ScanGuide(Context context) {
         super(context);
-        color = Ui.guideColor(context);
+        color = Ui.MINT;
         paint.setStrokeCap(Paint.Cap.ROUND);
     }
 

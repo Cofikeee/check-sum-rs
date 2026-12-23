@@ -62,8 +62,8 @@ select
         when lower(nullif(trim(unit), '')) = 'kom' then 'pcs'
         else coalesce(nullif(trim(unit), ''), 'pcs')
     end as unit,
-    round(unit_price)::INT as unit_price,
-    round(line_total)::INT as line_total,
+    unit_price,
+    line_total,
     category_wide,
     category_narrow,
     category_source,

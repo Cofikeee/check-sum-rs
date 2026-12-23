@@ -49,7 +49,7 @@ final class FreedomStatement {
             if (!date.find() || !amount.find() || !shop.find()) throw incomplete();
             LocalDate day = LocalDate.parse(date.group(1), DAY);
             BigDecimal value = new BigDecimal(amount.group(1).replace(" ", "").replace(',', '.'));
-            String merchant = shop.group(1).trim().replaceAll("\\s+", " ");
+            String merchant = BankPush.merchant(shop.group(1).trim().replaceAll("\\s+", " "));
             if (merchant.isEmpty() || merchant.length() > 180 || value.signum() <= 0) throw incomplete();
             String key = "freedom|" + accountId + "|" + document + "|" + day;
             Map<String, String> item = new LinkedHashMap<>();

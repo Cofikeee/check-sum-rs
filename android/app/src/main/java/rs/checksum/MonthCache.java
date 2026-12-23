@@ -33,8 +33,14 @@ final class MonthCache<T> {
         });
     }
 
-    Ticket begin(YearMonth month) {
-        if (requests.containsKey(month)) return null;
+    Ticket begin(YearMonth month) { return begin(month, false); }
+
+    Ticket begin(YearMonth month, boolean replace) {
+        Ticket previous = requests.get(month);
+        if (previous != null) {
+            if (!replace) return null;
+            previous.cancelled = true;
+        }
         Ticket ticket = new Ticket();
         requests.put(month, ticket);
         return ticket;

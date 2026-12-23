@@ -30,10 +30,10 @@ import static rs.checksum.Ui.*;
 /** Monthly overview and an expandable, text-equivalent legend for the ring. */
 final class AnalyticsView {
     private static final int[] LIGHT = {
-            0xff137765, 0xffd58a39, 0xff517ac4, 0xffbf607b, 0xff8966b3, 0xff94a6a0
+            0xff137765, 0xffd58a39, 0xffa04c67, 0xff8b9b50, 0xff956c4b, 0xff94a6a0
     };
     private static final int[] DARK = {
-            0xff88ace4, 0xffdbab72, 0xffb59ada, 0xffdb8795, 0xff84bcb9, 0xff92959f
+            0xff82c8af, 0xffdbab72, 0xffd88ba0, 0xffb0c27c, 0xffbd927b, 0xff929b97
     };
     private final Ui ui;
     private final int[] colors;

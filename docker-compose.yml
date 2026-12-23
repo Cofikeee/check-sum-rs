@@ -40,6 +40,8 @@ services:
       - "127.0.0.1:${API_PORT:-8080}:8000"
     tmpfs:
       - /tmp
+    volumes:
+      - ./android-updates:/run/android-updates:ro
     environment:
       DATABASE_URL: postgresql://family_api:${API_PASSWORD}@postgres/receipts
       FAMILY_BACKUP_DATABASE_URL: postgresql://family_backup:${BACKUP_PASSWORD}@postgres/receipts

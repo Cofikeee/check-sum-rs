@@ -97,8 +97,8 @@ final class UsageDialog {
         ui.label(panel, usd(data.optString("usd")), 28, ui.ink, true);
         ui.label(panel, "За месяц · вся семья · запросов " + data.optLong("calls"), 14, ui.muted, false);
         JSONArray groups = data.optJSONArray("groups");
-        String[] names = {"Текст", "Фото", "Категории"};
-        String[] keys = {"text", "photo", "category"};
+        String[] names = {"Текст", "Фото", "Категории", "Справочник товаров"};
+        String[] keys = {"text", "photo", "category", "catalogue"};
         for (int n = 0; n < keys.length; n++) {
             String cost = "0";
             for (int i = 0; i < groups.length(); i++) {

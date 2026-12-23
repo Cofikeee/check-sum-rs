@@ -25,13 +25,18 @@ import static rs.checksum.Ui.*;
 final class ReceiptView {
     private final Activity owner;
     private final Ui ui;
-    private final Consumer<JSONObject> delete;
+    private final Consumer<JSONObject> delete, edit;
+    private final Runnable queue, duplicates;
     private AlertDialog dialog;
     private ScrollView scroll;
     private JSONObject receipt;
     private boolean original;
 
-    ReceiptView(Activity owner, Ui ui, Consumer<JSONObject> delete) {
+    ReceiptView(Activity owner, Ui ui, Consumer<JSONObject> delete,
+                Consumer<JSONObject> edit, Runnable queue, Runnable duplicates) {
+        this.edit = edit;
+        this.queue = queue;
+        this.duplicates = duplicates;
         this.owner = owner;
         this.ui = ui;
         this.delete = delete;
@@ -76,7 +81,10 @@ final class ReceiptView {
                 extra.setText(count > 2 ? "  +" + (count - 2) : "");
             }
             metadata.setText(caption(row));
-            pending.setVisibility(row.optBoolean("pending") ? View.VISIBLE : View.GONE);
+            String status = text(row, "offline_status", row.optBoolean("possible_duplicate")
+                    ? "Возможный дубль" : row.optBoolean("pending") ? "В обработке" : "");
+            pending.setText(status);
+            pending.setVisibility(status.isEmpty() ? View.GONE : View.VISIBLE);
             card.setOnClickListener(v -> show(row));
         }
     }
@@ -101,8 +109,10 @@ final class ReceiptView {
         return !clean.isEmpty() ? clean : !source.isEmpty() ? source : fallback;
     }
 
-    private static String caption(JSONObject row) {
-        String time = text(row, "purchased", "").replace(' ', 'T');
+    private static String caption(JSONObject row) { return caption(row, false); }
+
+    private static String caption(JSONObject row, boolean original) {
+        String time = name(row, "purchased", "", original).replace(' ', 'T');
         if (time.length() >= 16) {
             try {
                 time = LocalDateTime.parse(time.substring(0, 16))
@@ -125,7 +135,7 @@ final class ReceiptView {
         return String.join("  ›  ", AnalyticsBreakdown.categoryPath(wide, narrow));
     }
 
-    private static String quantityLabel(JSONObject item) {
+    private static String quantityLabel(JSONObject item, boolean original) {
         String quantity = text(item, "quantity", "");
         if (quantity.isEmpty()) return "";
         try {
@@ -133,19 +143,9 @@ final class ReceiptView {
         } catch (NumberFormatException ignored) {
             // Keep a free-form quantity from an older receipt.
         }
-        String unit = text(item, "unit", "").toLowerCase(RU);
-        unit = switch (unit) {
-            case "pcs", "kom", "ком" -> "шт.";
-            case "g" -> "г";
-            case "kg" -> "кг";
-            case "l" -> "л";
-            case "ml" -> "мл";
-            case "pack" -> "уп.";
-            case "set" -> "набор";
-            default -> unit;
-        };
+        String unit = PriceText.saleUnit(text(item, "unit", ""));
         return quantity + (unit.isEmpty() ? "" : " " + unit)
-                + (item.isNull("price") ? "" : " × " + money(item.optString("price")));
+                + (item.isNull("price") ? "" : " × " + money(name(item, "price", "", original)));
     }
 
     static JSONObject find(JSONObject history, JSONObject target) {
@@ -182,7 +182,8 @@ final class ReceiptView {
     void update(JSONObject history) {
         if (dialog == null || !dialog.isShowing()) return;
         JSONObject fresh = find(history, receipt);
-        if (fresh == null || fresh.toString().equals(receipt.toString())) return;
+        if (fresh == null) { close(); return; }
+        if (fresh.toString().equals(receipt.toString())) return;
         receipt = fresh;
         render();
     }
@@ -216,10 +217,27 @@ final class ReceiptView {
         ui.pad(body, 20, 20);
         LinearLayout header = ui.box(body, true);
         ui.expand(ui.label(header, name(receipt, "shop", "Покупка", original), 21, ui.ink, true));
-        ui.icon(header, R.drawable.ic_delete, receipt.optBoolean("manual") ? "Удалить покупку" : "Удалить чек",
-                this::confirmDelete).setColorFilter(deleteColor());
+        boolean local = !text(receipt, "offline_status", "").isEmpty();
+        if (!local) {
+            if (receipt.has("version")) ui.icon(header, R.drawable.ic_pen, "Изменить покупку", () -> {
+                JSONObject target = receipt;
+                close();
+                edit.accept(target);
+            });
+            ui.icon(header, R.drawable.ic_delete, receipt.optBoolean("manual") ? "Удалить покупку" : "Удалить чек",
+                    this::confirmDelete).setColorFilter(deleteColor());
+        }
         ui.gap(body, 5);
-        ui.label(body, caption(receipt), 14, ui.muted, false);
+        ui.label(body, caption(receipt, original), 14, ui.muted, false);
+        if (local) {
+            ui.gap(body, 8);
+            ui.button(body, text(receipt, "offline_status", "Очередь"), false, () -> { close(); queue.run(); });
+        } else if (receipt.optBoolean("possible_duplicate")) {
+            ui.gap(body, 8);
+            ui.button(body, "Проверить дубли", false, () -> { close(); duplicates.run(); });
+        }
+        if (receipt.optBoolean("linked_card"))
+            ui.label(body, "Связано со списанием по карте", 13, ui.value, false);
         if (receipt.optBoolean("bank")) {
             ui.gap(body, 8);
             ui.label(body, ("push".equals(receipt.optString("bank_source")) ? "Уведомление" : "Freedom Bank")
@@ -231,27 +249,28 @@ final class ReceiptView {
                         .stripTrailingZeros().toPlainString().replace('.', ',') + " RSD", 13, ui.muted, false);
         }
         boolean pending = receipt.optBoolean("pending");
-        if (pending) {
+        if (pending && !local) {
             ui.gap(body, 12);
             ui.label(body, "Покупка сохранена. Уточняем названия и категории…", 14, ui.value, true);
         }
-        boolean hasOriginal = !name(receipt, "shop", "", false).equals(name(receipt, "shop", "", true));
+        boolean hasOriginal = receipt.optLong("version") > 0 || !name(receipt, "shop", "", false).equals(name(receipt, "shop", "", true));
+        boolean sourceRsd = original && !"EUR".equals(receipt.optString("currency_source"));
         JSONArray items = receipt.optJSONArray("items");
         for (int i = 0; items != null && i < items.length(); i++) {
             JSONObject item = items.optJSONObject(i);
             if (item == null) continue;
             hasOriginal |= !name(item, "name", "", false).equals(name(item, "name", "", true));
             ui.gap(body, 18);
-            pair(body, name(item, "name", "Товар", original), money(item.optString("amount")));
-            String quantity = quantityLabel(item);
+            pair(body, name(item, "name", "Товар", original), money(name(item, "amount", "", sourceRsd)));
+            String quantity = quantityLabel(item, sourceRsd);
             if (!quantity.isEmpty()) ui.label(body, quantity, 13, ui.muted, false);
             if (!item.optBoolean("pending", pending) || !item.isNull("category_narrow")
                     || !item.isNull("category_wide"))
                 ui.label(body, categoryLabel(item), 13, ui.value, false);
         }
         ui.gap(body, 20);
-        pair(body, "Итого", money(receipt.optString("amount")));
-        if (!receipt.isNull("tax")) ui.label(body, "Налог  " + money(receipt.optString("tax")), 14, ui.muted, false);
+        pair(body, "Итого", money(name(receipt, "amount", "", sourceRsd)));
+        if (!receipt.isNull("tax")) ui.label(body, "Налог по чеку  " + money(receipt.optString("tax")), 14, ui.muted, false);
         if (!receipt.isNull("payment")) {
             String payment = switch (receipt.optString("payment").toLowerCase(RU)) {
                 case "cash", "gotovina", "готовина" -> "наличными";

@@ -82,3 +82,13 @@ def test_invalid_receipt_and_inconsistent_journal_fail_closed():
         parse_taxcore(_payload([], total="123.00"), QR_URL)
     with pytest.raises(FiscalReceiptError):
         parse_taxcore(dict(_payload([]), isValid=False), QR_URL)
+
+
+def test_taxcore_sale_unit_from_dedicated_field_and_label():
+    items = parse_taxcore(_payload([
+        {"name": "Sir", "quantity": "0.25", "unitOfMeasure": "kg", "unitPrice": 400, "totalAmount": 100},
+        {"name": "Badem/KG", "quantity": "0.1", "unitPrice": 1000, "totalAmount": 100},
+        {"name": "Sok 500ml/KOM", "quantity": "2", "unitPrice": 50, "totalAmount": 100},
+    ], total="300"), QR_URL).items
+    assert [i.unit for i in items] == ["kg", "kg", "kom"]
+    assert [i.quantity for i in items] == [Decimal("0.25"), Decimal("0.1"), Decimal("2")]

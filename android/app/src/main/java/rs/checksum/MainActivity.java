@@ -12,6 +12,7 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.Toast;
+import android.widget.TextView;
 
 import androidx.activity.ComponentActivity;
 import androidx.activity.result.ActivityResultLauncher;
@@ -26,7 +27,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.time.YearMonth;
-import java.time.ZoneId;
+import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.Collections;
 import java.util.HashMap;
@@ -44,9 +45,8 @@ public final class MainActivity extends ComponentActivity {
     private final ActivityResultLauncher<Intent> chat = registerForActivityResult(
             new ActivityResultContracts.StartActivityForResult(), result -> {
                 if (result.getResultCode() != RESULT_OK || result.getData() == null || this.api == null) return;
-                toast(result.getData().getBooleanExtra("duplicate", false)
-                        ? "Покупка уже есть в истории" : "Покупка сохранена");
-                afterPurchase(YearMonth.parse(result.getData().getStringExtra("month")), null);
+                Intent data = result.getData();
+                queued(YearMonth.parse(data.getStringExtra("month")), data.getStringExtra("request_id"));
             });
     private final ActivityResultLauncher<Intent> scanner = registerForActivityResult(
             new ActivityResultContracts.StartActivityForResult(), result -> {
@@ -60,8 +60,7 @@ public final class MainActivity extends ComponentActivity {
     private BankSettings bankSettings;
     private final SharedPreferences.OnSharedPreferenceChangeListener bankUpdates = (p, key) -> {
         if (BankListener.REFRESH.equals(key)) {
-            cache.invalidate();
-            pollHistory();
+            synchronize(true);
         }
         if (BankListener.LAST.equals(key) || BankListener.STATUS.equals(key)) bankSettings.refresh();
     };
@@ -71,17 +70,29 @@ public final class MainActivity extends ComponentActivity {
 
     public static final class Months extends ViewModel {
         final MonthCache<JSONObject> cache = new MonthCache<>();
+        private String session;
+
+        void bind(FamilyApi api) {
+            if (api == null || !api.session().equals(session)) cache.clear();
+            session = api == null ? null : api.session();
+        }
     }
 
     private final ExecutorService readers = Executors.newFixedThreadPool(2);
     private MonthPager pager;
-    private String member;
+    private String member = "Семья";
+    private OfflineStore store;
+    private TextView status;
+    private JSONArray queue = new JSONArray();
+    private String connection = "", waitingFor;
+    private int remaining;
+    private volatile int syncId;
+    private boolean syncing;
     private boolean shops;
     private ReceiptView receipts;
     private boolean resumed;
-    private long pollDelay = 4000;
     private final Runnable poll = this::pollHistory;
-    private YearMonth month = YearMonth.now(ZoneId.of("Europe/Belgrade"));
+    private YearMonth month = YearMonth.now(OfflineStore.ZONE);
     private JSONObject history;
     private boolean busy;
     private boolean summary;
@@ -90,9 +101,11 @@ public final class MainActivity extends ComponentActivity {
     @Override protected void onCreate(Bundle saved) {
         setTheme(Ui.isDark(this) ? R.style.ReceiptsDark : R.style.ReceiptsLight);
         super.onCreate(saved);
-        cache = new ViewModelProvider(this).get(Months.class).cache;
+        Months months = new ViewModelProvider(this).get(Months.class);
+        cache = months.cache;
         ui = new Ui(this);
-        receipts = new ReceiptView(this, ui, this::deletePurchase);
+        receipts = new ReceiptView(this, ui, this::deletePurchase, this::editPurchase,
+                this::showQueue, this::showDuplicates);
         root = ui.box(null, false);
         root.setBackgroundColor(ui.paper);
         ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
@@ -119,14 +132,15 @@ public final class MainActivity extends ComponentActivity {
         } catch (Exception e) {
             toast("Введи ключ доступа заново");
         }
+        months.bind(api);
+        OfflineSync.updates.observe(this, this::updated);
         if (api == null) {
-            cache.clear();
             connect();
-        } else if (cache.get(month) != null) {
+        } else {
+            store = new OfflineStore(this, api);
             history = cache.get(month);
             home();
-            preload();
-        } else refresh(month, null);
+        }
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
@@ -142,12 +156,16 @@ public final class MainActivity extends ComponentActivity {
         prefs.registerOnSharedPreferenceChangeListener(bankUpdates);
         bankSettings.resumed();
         BankSync.schedule(this);
-        if (pager != null && !cache.fresh(month, SystemClock.elapsedRealtime())) pollHistory();
-        else schedulePoll();
+        if (store != null) {
+            reloadLocal();
+            pollHistory();
+        }
     }
 
     @Override protected void onPause() {
         resumed = false;
+        syncId++;
+        syncing = false;
         prefs.unregisterOnSharedPreferenceChangeListener(bankUpdates);
         root.removeCallbacks(poll);
         super.onPause();
@@ -155,7 +173,7 @@ public final class MainActivity extends ComponentActivity {
 
     @Override protected void onDestroy() {
         receipts.close();
-        readers.shutdownNow();
+        readers.shutdown();
         cache.cancelRequests();
         executor.shutdownNow();
         super.onDestroy();
@@ -190,7 +208,29 @@ public final class MainActivity extends ComponentActivity {
             if (busy) return;
             try {
                 FamilyApi client = new FamilyApi(address.getText().toString(), key.getText().toString());
-                request(client, "history?month=" + month, null, data -> {
+                login(client);
+            } catch (IllegalArgumentException e) {
+                toast("Введи HTTPS-адрес и ключ доступа");
+            }
+        });
+    }
+
+    private void login(FamilyApi client) {
+        int current = ++generation;
+        busy = true;
+        ProgressBar spinner = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        spinner.setIndeterminate(true);
+        root.addView(spinner, 0, new LinearLayout.LayoutParams(-1, ui.dp(6)));
+        YearMonth target = month;
+        executor.execute(() -> {
+            try {
+                JSONObject data = client.request("history?month=" + target, null);
+                if (data.optJSONArray("entries") == null || !target.toString().equals(data.optString("month")))
+                    throw new FamilyApi.Failure("Проверь адрес сервера");
+                runOnUiThread(() -> {
+                    if (isDestroyed() || current != generation) return;
+                    busy = false;
+                    root.removeView(spinner);
                     try {
                         client.save(prefs);
                     } catch (Exception e) {
@@ -198,226 +238,272 @@ public final class MainActivity extends ComponentActivity {
                         return;
                     }
                     api = client;
-                    displayHistory(month, data);
+                    new ViewModelProvider(this).get(Months.class).bind(api);
+                    store = new OfflineStore(this, api);
+                    history = data;
+                    cache.put(target, data, SystemClock.elapsedRealtime());
+                    home();
+                    OfflineStore local = store;
+                    readers.execute(() -> {
+                        try {
+                            local.write("month-" + target, data);
+                        } catch (Exception e) {
+                            runOnUiThread(() -> {
+                                if (local == store && !isDestroyed()) toast("Не удалось сохранить историю на устройстве");
+                            });
+                        }
+                        runOnUiThread(() -> {
+                            if (local == store && !isDestroyed()) synchronize(false);
+                        });
+                    });
                 });
-            } catch (IllegalArgumentException e) {
-                toast("Введи HTTPS-адрес и ключ доступа");
+            } catch (Exception error) {
+                runOnUiThread(() -> {
+                    if (isDestroyed() || current != generation) return;
+                    busy = false;
+                    root.removeView(spinner);
+                    new AlertDialog.Builder(this).setTitle("Не удалось подключиться")
+                            .setMessage(error instanceof FamilyApi.Failure ? error.getMessage()
+                                    : "Проверь интернет, адрес и доступность сервера.")
+                            .setPositiveButton("Повторить", (d, i) -> login(client))
+                            .setNegativeButton("Закрыть", null).show();
+                });
             }
         });
     }
 
     private void disconnect() {
         generation++;
-        busy = false;
+        syncId++;
+        syncing = busy = false;
         root.removeCallbacks(poll);
         receipts.close();
         pager = null;
-        member = null;
+        member = "Семья";
         cache.clear();
-        shops = false;
+        shops = summary = false;
         BankSync.cancel(this);
+        OfflineSync.cancel(this);
         prefs.edit().clear().apply();
+        OfflineStore previous = store;
+        store = null;
+        readers.execute(previous::clear);
         history = null;
         api = null;
-        summary = false;
+        queue = new JSONArray();
+        connection = "";
+        remaining = 0;
+        waitingFor = null;
         connect();
     }
 
-    private void request(FamilyApi client, String path, JSONObject body, Consumer<JSONObject> done) {
-        root.removeCallbacks(poll);
-        int current = ++generation;
-        busy = true;
-        if (pager != null) pager.enable(false);
-        ProgressBar spinner = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        spinner.setIndeterminate(true);
-        root.addView(spinner, 0, new LinearLayout.LayoutParams(-1, ui.dp(6)));
-        executor.execute(() -> {
+    private void selected(YearMonth target) {
+        if (target.equals(month) || busy) return;
+        month = target;
+        waitingFor = null;
+        history = cache.get(month);
+        status();
+        cache.centerOn(month);
+        loadLocal(month, false);
+        loadLocal(month.minusMonths(1), false);
+        loadLocal(month.plusMonths(1), false);
+        synchronize(false);
+    }
+
+    private void reloadLocal() {
+        cache.invalidate();
+        loadLocal(month, true);
+        loadLocal(month.minusMonths(1), true);
+        loadLocal(month.plusMonths(1), true);
+    }
+
+    private void loadLocal(YearMonth target, boolean force) {
+        if (store == null || (!force && cache.fresh(target, SystemClock.elapsedRealtime()))) return;
+        MonthCache.Ticket ticket = cache.begin(target, force);
+        if (ticket == null) return;
+        OfflineStore local = store;
+        JSONObject previous = cache.get(target);
+        readers.execute(() -> {
+            if (ticket.cancelled) return;
             try {
-                JSONObject response = client.request(path, body);
-                if ((body == null && response.optJSONArray("entries") == null)
-                        || (path.equals("statement") && !response.has("added"))
-                        || (path.equals("purchases/delete") && !response.has("deleted")))
-                    throw new FamilyApi.Failure("Проверь адрес сервера");
+                JSONObject sync = local.read("sync");
+                JSONArray actions = local.queue();
+                JSONObject data = OfflineHistory.project(target, local.read("month-" + target), sync, actions);
+                boolean changed = data != null && (previous == null || !previous.toString().equals(data.toString()));
+                if (ticket.cancelled) return;
                 runOnUiThread(() -> {
-                    root.removeView(spinner);
-                    if (isDestroyed() || current != generation) return;
-                    busy = false;
-                    if (pager != null) pager.enable(true);
-                    done.accept(response);
-                });
-            } catch (Exception e) {
-                runOnUiThread(() -> {
-                    root.removeView(spinner);
-                    if (isDestroyed() || current != generation) return;
-                    busy = false;
-                    if (pager != null) pager.enable(true);
-                    if (path.equals("scan")) {
-                        toast(e instanceof FamilyApi.Failure ? e.getMessage()
-                                : "Не удалось проверить чек. Попробуй отсканировать ещё раз.");
-                        if (pager == null) refresh(month, null);
-                        else schedulePoll();
-                        return;
+                    if (isDestroyed() || local != store || !cache.finish(target, ticket)) return;
+                    if (data != null) cache.put(target, changed ? data : previous, SystemClock.elapsedRealtime());
+                    if (changed || (previous == null && data == null)) pager.update(target, data == null);
+                    if (!target.equals(month)) return;
+                    queue = actions;
+                    JSONArray waiting = sync == null ? null : sync.optJSONArray("waiting");
+                    remaining = waiting == null ? 0 : waiting.length();
+                    history = cache.get(month);
+                    if (history != null) {
+                        if (!history.optString("member").isEmpty()) member = history.optString("member");
+                        if (changed) receipts.update(history);
                     }
-                    AlertDialog.Builder dialog = new AlertDialog.Builder(this)
-                            .setTitle("Не удалось выполнить запрос")
-                            .setMessage(e instanceof FamilyApi.Failure ? e.getMessage()
-                                    : "Проверь интернет, адрес и доступность сервера.")
-                            .setPositiveButton("Повторить", (d, i) -> request(client, path, body, done))
-                            .setNegativeButton("Закрыть", null);
-                    if (api != null) dialog.setNeutralButton("Выйти", (d, i) -> disconnect());
-                    dialog.show();
+                    status();
+                });
+            } catch (Exception error) {
+                runOnUiThread(() -> {
+                    if (isDestroyed() || local != store || !cache.finish(target, ticket)) return;
+                    if (target.equals(month)) {
+                        connection = "Не удалось прочитать сохранённые данные";
+                        status();
+                        pager.update(target, previous == null);
+                    }
+                });
+            }
+        });
+    }
+
+    private void updated(OfflineSync.Change change) {
+        if (store == null || !api.session().equals(change.session())) return;
+        if (change.id() == null && change.month() != null) {
+            if (Math.abs(month.until(change.month(), java.time.temporal.ChronoUnit.MONTHS)) <= 1)
+                loadLocal(change.month(), true);
+            return;
+        }
+        if (change.id() != null && change.id().equals(waitingFor)) {
+            waitingFor = null;
+            if (change.month() != null) pager.navigate(change.month());
+            toast(change.message());
+        } else if (change.id() == null && !change.message().isEmpty()) connection = change.message();
+        reloadLocal();
+        if (change.id() != null) synchronize(false);
+    }
+
+    private void schedulePoll() {
+        root.removeCallbacks(poll);
+        if (resumed && !busy && pager != null && !syncing)
+            root.postDelayed(poll, history != null && history.optBoolean("pending") ? 4000 : 15000);
+    }
+
+    private void pollHistory() { synchronize(false); }
+
+    private void synchronize(boolean force) {
+        if (!resumed || busy || store == null) return;
+        root.removeCallbacks(poll);
+        int request = ++syncId;
+        syncing = true;
+        if (force) {
+            connection = "Обновляем…";
+            status();
+        }
+        OfflineSync.refresh(store, month, force, () -> request == syncId, error -> {
+            if (isDestroyed() || request != syncId) return;
+            syncing = false;
+            connection = error;
+            if (error.isEmpty()) remaining = 0;
+            status();
+            schedulePoll();
+        });
+    }
+
+    private void status() {
+        if (pager == null) return;
+        int failed = 0;
+        for (int i = 0; i < queue.length(); i++) if (queue.optJSONObject(i).has("error")) failed++;
+        String text = connection;
+        if (text.isEmpty() && syncing && remaining > 0) text = "Сохраняем историю на телефоне…";
+        if (history != null && history.optBoolean("incomplete")) text = "История загружена не полностью";
+        if (queue.length() > 0) {
+            if (!text.isEmpty()) text += " · ";
+            text += failed > 0 ? "Проверь записи (" + failed + ")" : "В очереди " + queue.length();
+            text += "  ›";
+        }
+        status.setText(text);
+        status.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
+    }
+
+    private void deletePurchase(JSONObject row) { deletePurchase(row, null); }
+
+    private void deletePurchase(JSONObject row, String replace) {
+        if (api == null || busy) return;
+        Map<String, Object> key = new HashMap<>();
+        key.put("id", row.optLong("id"));
+        key.put("manual", row.optBoolean("manual"));
+        key.put("version", row.optLong("version"));
+        receipts.close();
+        submit("purchases/delete", new JSONObject(key), row, replace);
+    }
+
+    private void editPurchase(JSONObject row) {
+        if (api == null || busy) return;
+        receipts.close();
+        new PurchaseEditor(this, ui, api, executor).show(row, body -> submit("purchases/edit", body, row));
+    }
+
+    private void showDuplicates() {
+        if (api == null || busy) return;
+        receipts.close();
+        new DuplicateReview(this, ui, api, executor).show(() -> synchronize(true));
+    }
+
+    private void submit(String path, JSONObject body, JSONObject original) {
+        submit(path, body, original, null);
+    }
+
+    private void submit(String path, JSONObject body, JSONObject original, String replace) {
+        if (store == null || busy) return;
+        OfflineStore local = store;
+        busy = true;
+        pager.enable(false);
+        readers.execute(() -> {
+            try {
+                JSONObject saved = local.enqueue(path, body, original, replace);
+                runOnUiThread(() -> {
+                    if (isDestroyed() || store != local) return;
+                    busy = false;
+                    pager.enable(true);
+                    queued(YearMonth.parse(saved.optString("month")), saved.optString("request_id"));
+                });
+            } catch (Exception error) {
+                runOnUiThread(() -> {
+                    if (isDestroyed() || store != local) return;
+                    busy = false;
+                    pager.enable(true);
+                    new AlertDialog.Builder(this).setTitle("Не удалось сохранить на устройстве")
+                            .setMessage(error instanceof FamilyApi.Failure ? error.getMessage()
+                                    : "Проверь свободное место и повтори попытку.")
+                            .setNegativeButton("Отмена", null)
+                            .setPositiveButton("Повторить", (d, i) -> submit(path, body, original, replace)).show();
                     schedulePoll();
                 });
             }
         });
     }
 
-    private void refresh(YearMonth target, JSONObject open) {
-        if (pager == null) {
-            reset();
-            toolbar(page, () -> refresh(target, open));
-            ui.gap(page, 10);
-            ui.button(page, "Сменить сервер", false, this::disconnect);
-        }
-        request(api, "history?month=" + target, null, data -> {
-            displayHistory(target, data);
-            if (open != null) {
-                JSONObject row = ReceiptView.find(data, open);
-                if (row != null) receipts.show(row);
-            }
-        });
-    }
-
-    private void displayHistory(YearMonth target, JSONObject data) {
-        month = target;
-        history = data;
-        cache.centerOn(month);
-        cache.put(month, data, SystemClock.elapsedRealtime());
-        pollDelay = 4000;
-        if (pager == null) home();
-        else {
-            pager.navigate(month);
-            pager.update(month, false);
-        }
-        receipts.update(data);
-        schedulePoll();
-        preload();
-    }
-
-    private void selected(YearMonth target) {
-        if (target.equals(month) || busy) return;
-        month = target;
-        cache.centerOn(month);
-        history = cache.get(month);
-        pollDelay = 4000;
-        schedulePoll();
-        loadMonth(month, false);
-        preload();
-    }
-
-    private void preload() {
-        loadMonth(month.minusMonths(1), false);
-        loadMonth(month.plusMonths(1), false);
-    }
-
-    private void schedulePoll() {
-        root.removeCallbacks(poll);
-        if (resumed && !busy && history != null && history.optBoolean("pending"))
-            root.postDelayed(poll, pollDelay);
-    }
-
-    private void pollHistory() {
-        if (!resumed || busy || pager == null || api == null) return;
-        loadMonth(month, true);
-    }
-
-    // Reuse a pending preload if the user swipes to that page before it completes.
-    private void loadMonth(YearMonth target, boolean force) {
-        if (!force && cache.fresh(target, SystemClock.elapsedRealtime())) return;
-        MonthCache.Ticket ticket = cache.begin(target);
-        if (ticket == null) return;
-        FamilyApi client = api;
-        JSONObject previous = cache.get(target);
-        ExecutorService worker = target.equals(month) ? executor : readers;
-        worker.execute(() -> {
-            if (ticket.cancelled) return;
-            JSONObject data = null;
-            try {
-                JSONObject response = client.request("history?month=" + target, null);
-                if (response.optJSONArray("entries") != null) data = response;
-            } catch (Exception ignored) {
-                // Background requests never replace usable data with an error screen.
-            }
-            if (ticket.cancelled) return;
-            JSONObject result = data;
-            boolean changed = result != null && (previous == null || !result.toString().equals(previous.toString()));
-            runOnUiThread(() -> {
-                if (isDestroyed() || client != api || !cache.finish(target, ticket)) return;
-                boolean visible = target.equals(month);
-                if (result != null) cache.put(target, changed ? result : previous, SystemClock.elapsedRealtime());
-                if (changed || (visible && result == null && previous == null))
-                    pager.update(target, result == null);
-                if (!visible) return;
-                history = cache.get(month);
-                if (changed) receipts.update(result);
-                pollDelay = changed ? 4000 : Math.min(60000, pollDelay * 2);
-                schedulePoll();
-            });
-        });
-    }
-
-    private void deletePurchase(JSONObject row) {
-        if (api == null || busy) return;
-        Map<String, Object> key = new HashMap<>();
-        key.put("id", row.optLong("id"));
-        key.put("manual", row.optBoolean("manual"));
-        receipts.close();
-        request(api, "purchases/delete", new JSONObject(key), result -> {
-            toast(result.optBoolean("deleted") ? "Запись удалена" : "Запись уже удалена");
-            afterPurchase(month, null);
-        });
-    }
-
-    private void afterPurchase(YearMonth target, JSONObject open) {
-        cache.invalidate();
-        if (pager != null) pager.showHistory();
+    private void queued(YearMonth target, String id) {
         summary = false;
-        refresh(target, open);
+        pager.showHistory();
+        pager.navigate(target);
+        waitingFor = id;
+        OfflineSync.Change latest = OfflineSync.updates.getValue();
+        if (id != null && latest != null && id.equals(latest.id()) && api.session().equals(latest.session())) {
+            updated(latest);
+            return;
+        }
+        reloadLocal();
+        if (!OfflineSync.online(this)) toast("Сохранено на телефоне. Отправим, когда появится сеть");
+        schedulePoll();
     }
 
     private void submitScan(String url) {
-        if (api == null) return;
-        summary = false;
-        if (pager != null) pager.showHistory();
-        request(api, "scan", new JSONObject(Collections.singletonMap("url", url)), result -> {
-            YearMonth target;
-            try {
-                target = YearMonth.parse(result.optString("month"));
-            } catch (java.time.format.DateTimeParseException invalid) {
-                toast("Не удалось проверить статус чека. Обнови историю.");
-                if (pager == null) refresh(month, null);
-                else schedulePoll();
-                return;
-            }
-            Toast.makeText(this, result.optBoolean("duplicate")
-                    ? "Чек уже есть в истории" : "Чек сохранён", Toast.LENGTH_SHORT).show();
-            cache.invalidate();
-            // Keep the list interactive while fetching the updated month.
-            if (pager == null) refresh(target, null);
-            else if (target.equals(month)) loadMonth(target, true);
-            else pager.navigate(target);
-        });
+        submit("scan", new JSONObject(Collections.singletonMap("url", url)), null);
     }
 
-    private void submitManual(Map<String, String> fields) {
-        if (api == null) return;
-        request(api, "manual", new JSONObject(fields), result -> {
-            toast(result.optBoolean("duplicate") ? "Уже есть в истории" : "Покупка сохранена");
-            Map<String, Object> open = new HashMap<>();
-            open.put("id", result.optLong("id"));
-            open.put("manual", true);
-            afterPurchase(YearMonth.parse(result.optString("month")), new JSONObject(open));
-        });
+    private void showQueue() {
+        if (store == null || busy) return;
+        receipts.close();
+        new OfflineQueueDialog(this, store, readers, (action, row) -> {
+            String id = action.optString("id");
+            if (action.optString("path").equals("purchases/delete")) deletePurchase(row, id);
+            else new PurchaseEditor(this, ui, api, executor).show(row,
+                    patch -> submit("purchases/edit", patch, row, id));
+        }, () -> synchronize(true)).show(queue);
     }
 
     private LinearLayout toolbar(LinearLayout parent, Runnable reload) {
@@ -433,11 +519,17 @@ public final class MainActivity extends ComponentActivity {
 
     private void home() {
         root.removeAllViews();
-        member = history.optString("member");
-        LinearLayout title = toolbar(root, () -> refresh(month, null));
+        if (history != null) member = history.optString("member", member);
+        LinearLayout title = toolbar(root, () -> synchronize(true));
         ui.icon(title, R.drawable.ic_more, "Настройки · " + member, this::settings);
+        status = ui.label(root, "", 14, ui.value, true);
+        status.setVisibility(View.GONE);
+        status.setFocusable(true);
+        ui.pad(status, 18, 8);
+        status.setOnClickListener(v -> showQueue());
         pager = new MonthPager(root, ui, receipts, cache, month, summary, shops,
-                this::selected, this::chooseMonth, this::pollHistory);
+                this::selected, this::chooseMonth, () -> synchronize(true),
+                target -> new PriceDialog(this, ui, api, executor).show(target));
         LinearLayout actions = ui.box(root, true);
         ui.pad(actions, 16, 12);
         ui.expand(ui.brandButton(actions, "Сканировать QR", true, () -> {
@@ -513,11 +605,7 @@ public final class MainActivity extends ComponentActivity {
         message.append("\n\nДобавим покупки без совпадений с чеками. Суммы переведём в RSD по курсу на дату покупки.");
         new AlertDialog.Builder(this).setTitle("Выписка Freedom Bank").setMessage(message.toString())
                 .setNegativeButton("Отмена", null).setPositiveButton("Импортировать", (d, i) ->
-                    request(api, "statement", body, result -> {
-                        toast("Добавлено: " + result.optInt("added") + " · Есть чек: "
-                                + result.optInt("matched") + " · Повторы: " + result.optInt("duplicates"));
-                        afterPurchase(YearMonth.parse(result.optString("month")), null);
-                    })).show();
+                    submit("statement", body, null)).show();
     }
 
     private void backup() {
@@ -531,15 +619,21 @@ public final class MainActivity extends ComponentActivity {
     private void settings() {
         if (busy) return;
         new AlertDialog.Builder(this).setTitle(member)
-                .setItems(new String[]{"Тема", "Уведомления банка", "Расходы GPT", "Сохранить копию базы", "Подключение и выход"},
+                .setItems(new String[]{"Тема", "Очередь отправки", "Проверить дубли", "Уведомления банка",
+                        "Расходы GPT", "Сохранить копию базы", "Обновление приложения", "Подключение и выход"},
                         (d, i) -> {
                             if (i == 0) chooseTheme();
-                            else if (i == 1) bankSettings.show();
-                            else if (i == 2) new UsageDialog(this, ui, api, executor).show();
-                            else if (i == 3) backup();
+                            else if (i == 1) showQueue();
+                            else if (i == 2) showDuplicates();
+                            else if (i == 3) bankSettings.show();
+                            else if (i == 4) new UsageDialog(this, ui, api, executor).show();
+                            else if (i == 5) backup();
+                            else if (i == 6) new AppUpdate(this, ui, api, executor).check();
                             else new AlertDialog.Builder(this).setTitle("Подключение")
-                                    .setMessage(api.server + (BankSync.pending(prefs) > 0
-                                            ? "\nПри выходе неотправленные покупки будут удалены." : ""))
+                                    .setMessage(api.server + "\n\nПри выходе с телефона удалятся сохранённая история, "
+                                            + "черновик чата и все неотправленные изменения."
+                                            + (BankSync.pending(prefs) + queue.length() > 0
+                                            ? "\nВ очереди есть неотправленные записи." : ""))
                                     .setPositiveButton("Выйти", (a, b) -> disconnect())
                                     .setNegativeButton("Назад", null).show();
                         }).setNegativeButton("Закрыть", null).show();
@@ -582,19 +676,26 @@ public final class MainActivity extends ComponentActivity {
     private void manualPurchase() {
         PurchaseForm form = new PurchaseForm(this, ui, history == null ? new JSONObject() : history,
                 "", "", "Новая покупка", fields -> {
+                    fields.putIfAbsent("purchased", LocalDate.now(OfflineStore.ZONE).toString());
                     fields.put("request_id", UUID.randomUUID().toString());
-                    submitManual(fields);
+                    submit("manual", new JSONObject(fields), null);
                 });
         suggestions(form);
     }
 
     private void suggestions(PurchaseForm form) {
-        FamilyApi client = api;
+        OfflineStore local = store;
         executor.execute(() -> {
             try {
-                JSONArray items = client.request("suggestions", null).optJSONArray("items");
+                JSONObject cached = local.read("suggestions");
+                if (cached != null) runOnUiThread(() -> {
+                    if (!isDestroyed() && local == store) form.updateCatalog(cached.optJSONArray("items"));
+                });
+                if (!OfflineSync.online(this)) return;
+                JSONObject response = local.api.request("suggestions", null);
+                local.write("suggestions", response);
                 runOnUiThread(() -> {
-                    if (!isDestroyed() && client == api) form.updateCatalog(items);
+                    if (!isDestroyed() && local == store) form.updateCatalog(response.optJSONArray("items"));
                 });
             } catch (Exception ignored) {
                 // The selected month's suggestions remain usable even on older servers.

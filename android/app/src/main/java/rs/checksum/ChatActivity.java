@@ -1,5 +1,6 @@
 package rs.checksum;
 
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.graphics.drawable.RippleDrawable;
@@ -140,16 +141,31 @@ public final class ChatActivity extends ComponentActivity {
                 Toast.makeText(this, "Напиши сообщение или добавь фото", Toast.LENGTH_SHORT).show();
                 return;
             }
-            session.send(api);
+            if (session.photo != null && session.photo.qr != null) {
+                chooseQr();
+            } else session.send(api);
         });
         ui.round(send, Ui.GREEN, 24);
         send.setColorFilter(Ui.WHITE);
+        session.open(new OfflineStore(this, api));
         session.changed.observe(this, ignored -> render());
     }
 
     @Override protected void onPause() {
         if (editor != null && editor.isEnabled()) session.input = editor.getText().toString();
+        if (session != null) session.persist();
         super.onPause();
+    }
+
+    private void chooseQr() {
+        session.input = editor.getText().toString();
+        String message = "Можно сохранить чек по QR без отправки фото в GPT.";
+        if (!session.input.trim().isEmpty() || session.draft != null)
+            message += " При выборе QR текущий текст и черновик не войдут в покупку.";
+        new AlertDialog.Builder(this).setTitle("На фото есть QR чека").setMessage(message)
+                .setPositiveButton("По QR", (d, i) -> session.saveQr())
+                .setNeutralButton("Через GPT", (d, i) -> session.send(api))
+                .setNegativeButton("Отмена", null).show();
     }
 
     private void reset() {
@@ -159,6 +175,8 @@ public final class ChatActivity extends ComponentActivity {
         session.photoId = null;
         session.photo = null;
         session.draft = null;
+        session.warning = null;
+        session.persist();
         editor.setText("");
         render();
     }
@@ -166,14 +184,17 @@ public final class ChatActivity extends ComponentActivity {
     private void render() {
         if (session.saved != null) {
             setResult(RESULT_OK, new Intent().putExtra("month", session.saved.optString("month"))
-                    .putExtra("duplicate", session.saved.optBoolean("duplicate")));
+                    .putExtra("request_id", session.saved.optString("request_id"))
+                    .putExtra("queued", session.saved.optBoolean("queued")));
             finish();
             return;
         }
         boolean busy = !session.pending.isEmpty();
         for (int i = 0; i < controls.getChildCount(); i++) controls.getChildAt(i).setEnabled(!busy);
-        if (!busy && session.input.isEmpty() && session.error.isEmpty() && session.photo == null)
-            editor.setText("");
+        if (!busy && !editor.getText().toString().equals(session.input)) {
+            editor.setText(session.input);
+            editor.setSelection(editor.length());
+        }
         attachment.removeAllViews();
         attachment.setVisibility(session.photo == null ? View.GONE : View.VISIBLE);
         if (session.photo != null) {
@@ -186,11 +207,13 @@ public final class ChatActivity extends ComponentActivity {
                 if (busy) return;
                 session.input = editor.getText().toString();
                 session.photo = null;
+                session.persist();
                 render();
             });
         }
         conversation.removeAllViews();
-        boolean welcome = session.turns.isEmpty() && !busy;
+        boolean hasQr = session.photo != null && session.photo.qr != null;
+        boolean welcome = session.turns.isEmpty() && !busy && session.photo == null;
         conversation.setGravity(welcome ? Gravity.CENTER_VERTICAL : Gravity.TOP);
         camera.setVisibility(welcome ? View.GONE : View.VISIBLE);
         microphone.setVisibility(welcome ? View.GONE : View.VISIBLE);
@@ -203,7 +226,7 @@ public final class ChatActivity extends ComponentActivity {
             ui.gap(conversation, 12);
             action(R.drawable.ic_mic, "Продиктовать", Ui.MINT, Ui.GREEN, this::dictate);
             ui.gap(conversation, 20);
-            var privacy = ui.label(conversation, "Текст и фото отправляются в OpenAI. Скрой данные карты.", 13, ui.muted, false);
+            var privacy = ui.label(conversation, "Сначала ищем QR на телефоне. Перед отправкой в GPT скрой данные карты.", 13, ui.muted, false);
             privacy.setGravity(Gravity.CENTER);
             ui.pad(privacy, 16, 0);
         }
@@ -213,6 +236,27 @@ public final class ChatActivity extends ComponentActivity {
             ui.gap(card, 5);
             ui.label(card, turn.text(), 16, ui.ink, false);
         }
+        if (hasQr && !busy) {
+            LinearLayout choice = ui.card(conversation, ui.surface);
+            ui.label(choice, "QR чека распознан", 19, ui.ink, true);
+            ui.gap(choice, 6);
+            ui.label(choice, "Можно получить чек без затрат на GPT. На сервер уйдёт только ссылка из QR.", 15, ui.muted, false);
+            ui.gap(choice, 12);
+            ui.brandButton(choice, "Сохранить по QR", true, () -> {
+                if (editor.getText().toString().trim().isEmpty() && session.draft == null) session.saveQr();
+                else chooseQr();
+            });
+            ui.gap(choice, 8);
+            ui.button(choice, "Разобрать фото через GPT", false, () -> {
+                session.input = editor.getText().toString();
+                session.send(api);
+            });
+        } else if (!busy && session.photo != null) {
+            LinearLayout info = ui.card(conversation, ui.surface);
+            ui.label(info, "Фото готово", 19, ui.ink, true);
+            ui.gap(info, 6);
+            ui.label(info, "QR не найден. Нажми стрелку, чтобы отправить фото в GPT. Проверь, что на снимке нет данных карты.", 15, ui.muted, false);
+        }
         if (!session.error.isEmpty()) {
             ui.gap(conversation, 12);
             ui.label(conversation, session.error, 15, ui.ink, true);
@@ -220,7 +264,7 @@ public final class ChatActivity extends ComponentActivity {
         if (busy) {
             ui.gap(conversation, 14);
             ui.label(conversation, session.pending, 16, ui.muted, true);
-        } else if (session.draft != null) {
+        } else if (session.draft != null && session.photo == null) {
             preview(session.draft);
         }
         scroll.post(() -> scroll.scrollTo(0, welcome && session.error.isEmpty() ? 0 : conversation.getHeight()));
@@ -265,12 +309,20 @@ public final class ChatActivity extends ComponentActivity {
         ui.gap(card, 16);
         ui.label(card, "Итого  " + draft.optString("amount") + " " + currency, 19, ui.ink, true);
         ui.gap(card, 12);
+        if (session.warning != null) {
+            ui.label(card, session.warning, 15, ui.dark ? 0xffffc785 : 0xff914d11, true);
+            ui.gap(card, 10);
+        }
         ui.brandButton(card, "Сохранить покупку", true, () -> {
             if (!editor.getText().toString().trim().isEmpty() || session.photo != null) {
                 Toast.makeText(this, "Сначала отправь уточнение или очисти поле", Toast.LENGTH_LONG).show();
                 return;
             }
-            session.save(api);
+            if (session.warning == null) session.save();
+            else new AlertDialog.Builder(this).setTitle("Проверить дубликат")
+                    .setMessage(session.warning + "\n\nЭто отдельная покупка?")
+                    .setPositiveButton("Да, сохранить", (d, i) -> session.save())
+                    .setNegativeButton("Отмена", null).show();
         });
     }
 }

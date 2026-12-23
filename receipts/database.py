@@ -19,6 +19,7 @@ def model(table):
 
 
 def rebuild(db, *, install=False):
+    db.execute("SET LOCAL TIME ZONE 'Europe/Belgrade'")
     # DELETE preserves grants and lets concurrent readers finish using the previous snapshot.
     for table in TABLES:
         query = model(table)
@@ -37,10 +38,28 @@ def rebuild(db, *, install=False):
 def initialize(dsn, *, api_password=None, backup_password=None):
     with psycopg.connect(dsn) as db:
         db.execute("SELECT pg_advisory_xact_lock(7358104)")
-        if db.execute("SELECT to_regclass('stg.receipts')").fetchone()[0] is None:
+        fresh = db.execute("SELECT to_regclass('stg.receipts')").fetchone()[0] is None
+        if fresh:
             db.execute((SQL / "schema.sql").read_text())
+        db.execute((SQL / "edits.sql").read_text())
+        if fresh:
             rebuild(db, install=True)
+        # Older installations materialized amounts as integers. Recompute from
+        # the original decimal strings, including dates near local midnight.
+        if db.execute("""
+            SELECT 1 FROM information_schema.columns WHERE table_schema='star'
+            AND ((table_name='d_receipt' AND column_name='total')
+              OR (table_name='f_purchase' AND column_name IN ('unit_price','line_total')))
+            AND data_type='integer' LIMIT 1
+        """).fetchone():
+            db.execute("SELECT pg_advisory_xact_lock(7358103)")
+            db.execute("ALTER TABLE star.d_receipt ALTER COLUMN total TYPE numeric")
+            db.execute("""ALTER TABLE star.f_purchase ALTER COLUMN unit_price TYPE numeric,
+                          ALTER COLUMN line_total TYPE numeric""")
+            rebuild(db)
+        db.execute((SQL / "sync.sql").read_text())
         db.execute((SQL / "usage.sql").read_text())
+        db.execute((SQL / "price_catalogue.sql").read_text())
         db.execute((SQL / "delete_purchase.sql").read_text())
         if api_password and backup_password:
             for role, password in (("family_api", api_password), ("family_backup", backup_password)):
@@ -53,7 +72,16 @@ def initialize(dsn, *, api_password=None, backup_password=None):
                 GRANT INSERT ON stg.ai_usage, stg.receipts, stg.receipt_items, stg.family_entries,
                     stg.input_entries, stg.card_entries, stg.card_aliases TO family_api;
                 GRANT USAGE ON ALL SEQUENCES IN SCHEMA stg TO family_api;
+                GRANT INSERT (request_id, member, request_hash, receipt_id, input_id, version,
+                              shop, purchase_date, amount, items) ON stg.purchase_edits TO family_api;
+                GRANT USAGE ON SCHEMA meta TO family_api;
+                GRANT SELECT ON meta.price_labels TO family_api;
+                GRANT SELECT, INSERT, DELETE ON meta.price_hidden TO family_api;
+                GRANT SELECT, INSERT, UPDATE ON meta.price_settings TO family_api;
+                GRANT SELECT, INSERT, UPDATE (category_wide, category_narrow, updated_at)
+                    ON meta.category_overrides TO family_api;
                 GRANT EXECUTE ON FUNCTION stg.delete_purchase(boolean, bigint) TO family_api;
+                GRANT INSERT ON stg.distinct_purchases, stg.photo_matches TO family_api;
                 GRANT pg_read_all_data TO family_backup;
             """)
 

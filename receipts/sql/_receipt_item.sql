@@ -14,23 +14,24 @@ with canonical_items as (
         {{ natural_product_source('item.name_source') }} as natural_name_source,
         nullif(trim(item.quantity), '')::numeric as quantity,
         item.unit,
-        nullif(trim(item.unit_price), '')::numeric as unit_price,
-        nullif(trim(item.line_total), '')::numeric as line_total,
+        item.unit_price,
+        item.line_total,
+        item.category_id,
         current_timestamp as created_at
-    from stg.receipt_items as item
+    from stg.effective_receipt_items as item
     join star.d_receipt as receipt
         on receipt.id = item.receipt_id
-    where nullif(trim(item.line_total), '')::numeric is distinct from 0
+    where item.line_total is distinct from 0
 ),
 with_product as (
     select
         canonical_items.*,
         product.id as product_id,
         product.name_normalized,
-        product.category_wide,
-        product.category_narrow,
-        product.category_source,
-        product.category_confidence
+        coalesce(split_part(canonical_items.category_id, '/', 1), product.category_wide) as category_wide,
+        coalesce(split_part(canonical_items.category_id, '/', 2), product.category_narrow) as category_narrow,
+        case when canonical_items.category_id is not null then 'manual' else product.category_source end as category_source,
+        case when canonical_items.category_id is not null then 1.0 else product.category_confidence end as category_confidence
     from canonical_items
     left join star.d_product as product
         on product.product_key = {{ sha256_hex("coalesce(canonical_items.shop_id, '') || '|' || " ~ canonical_clean_name) }}

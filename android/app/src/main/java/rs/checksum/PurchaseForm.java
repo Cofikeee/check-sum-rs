@@ -1,6 +1,7 @@
 package rs.checksum;
 
 import android.app.Activity;
+import android.app.DatePickerDialog;
 import android.app.AlertDialog;
 import android.text.InputType;
 import android.view.Gravity;
@@ -18,6 +19,9 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -29,6 +33,7 @@ import static rs.checksum.Ui.*;
 final class PurchaseForm {
     private static final String[] UNITS = {"pcs", "kg", "g", "l", "ml", "pack", "set"};
     private static final String[] LABELS = {"Штуки", "Килограммы", "Граммы", "Литры", "Миллилитры", "Упаковки", "Наборы"};
+    private LocalDate purchased = LocalDate.now(OfflineStore.ZONE);
     private final Activity owner;
     private final Ui ui;
     private final Map<String, Map<String, String>> catalog = new LinkedHashMap<>();
@@ -44,6 +49,20 @@ final class PurchaseForm {
         ScrollView scroll = new ScrollView(owner);
         LinearLayout body = ui.box(scroll, false);
         ui.pad(body, 20, 10);
+        LinearLayout dateRow = ui.box(body, true);
+        ui.expand(ui.label(dateRow, "Дата покупки", 15, ui.muted, false));
+        DateTimeFormatter format = DateTimeFormatter.ofPattern("dd.MM.yyyy");
+        var day = ui.button(dateRow, purchased.format(format), false, () -> {});
+        day.setOnClickListener(v -> {
+            var dialog = new DatePickerDialog(owner, (picker, year, month, date) -> {
+                purchased = LocalDate.of(year, month + 1, date);
+                day.setText(purchased.format(format));
+            }, purchased.getYear(), purchased.getMonthValue() - 1, purchased.getDayOfMonth());
+            dialog.getDatePicker().setMaxDate(LocalDate.now(OfflineStore.ZONE)
+                    .atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli());
+            dialog.show();
+        });
+        ui.gap(body, 8);
         shop = choice(body, "Магазин");
         shop.setText(merchant, false);
         product = choice(body, "Товар или услуга");
@@ -82,6 +101,7 @@ final class PurchaseForm {
             }
             Map<String, String> fieldsToSave = new LinkedHashMap<>();
             fieldsToSave.put("text", text);
+            fieldsToSave.put("purchased", purchased.toString());
             fieldsToSave.put("amount", total);
             dialog.dismiss();
             save.accept(fieldsToSave);

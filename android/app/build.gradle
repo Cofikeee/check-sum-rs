@@ -9,8 +9,8 @@ android {
         applicationId 'rs.checksum'
         minSdk 26
         targetSdk 35
-        versionCode 13
-        versionName '0.7.3'
+        versionCode 19
+        versionName '0.8.5'
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
@@ -30,5 +30,6 @@ dependencies {
     implementation "androidx.camera:camera-lifecycle:$cameraX"
     implementation "androidx.camera:camera-view:$cameraX"
     testImplementation 'junit:junit:4.13.2'
+    androidTestImplementation 'junit:junit:4.13.2'
     implementation 'io.github.zxing-cpp:android:3.0.2'
 }

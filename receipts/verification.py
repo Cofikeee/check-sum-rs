@@ -12,6 +12,7 @@ from typing import Any, Iterable, Mapping
 from urllib.parse import urljoin, urlparse
 
 from .models import ParsedReceipt, ReceiptItemDraft
+from .packaging import sale_quantity
 from .taxcore import parse_taxcore
 
 
@@ -156,6 +157,8 @@ class ReceiptVerificationClient:
 class VerificationParser:
     """Parse both the official TaxCore HTML page and JSON-shaped responses."""
 
+    _UNIT_KEYS = ("unit", "unitOfMeasure", "measurementUnit", "uom", "jedinica mere", "јединица мере", "jm", "јм")
+
     def from_mapping(
         self,
         data: Mapping[str, Any],
@@ -288,10 +291,12 @@ class VerificationParser:
             if not rows:
                 continue
             headers = [self._key(cell.get_text(" ", strip=True)) for cell in rows[0].find_all(["th", "td"])]
-            name_index = self._column(headers, "назив", "name", "item")
-            quantity_index = self._column(headers, "количина", "quantity", "qty")
-            price_index = self._column(headers, "јед цена са пдв", "јед цена", "unit price", "price")
-            total_index = self._column(headers, "укупна цена", "total price", "total")
+            name_index = self._column(headers, "назив", "naziv", "name", "item")
+            quantity_index = self._column(headers, "количина", "količina", "kolicina", "quantity", "qty")
+            units = {self._key(k) for k in self._UNIT_KEYS}
+            unit_index = next((i for i, key in enumerate(headers) if key in units), None)
+            price_index = self._column(headers, "јед цена са пдв", "јед цена", "jed cena", "unit price", "price")
+            total_index = self._column(headers, "укупна цена", "ukupna cena", "total price", "total")
             if name_index is None or quantity_index is None or total_index is None:
                 continue
             for row in rows[1:]:
@@ -301,12 +306,14 @@ class VerificationParser:
                 name = cells[name_index].strip()
                 if not name:
                     continue
+                explicit = cells[unit_index] if unit_index is not None and len(cells) > unit_index else None
+                quantity, unit = sale_quantity(cells[quantity_index], name, explicit)
                 items.append(
                     ReceiptItemDraft(
                         position=len(items) + 1,
                         name_source=name,
-                        quantity=self._decimal(cells[quantity_index]),
-                        unit=self._unit(name),
+                        quantity=self._decimal(quantity),
+                        unit=unit,
                         unit_price=self._decimal(cells[price_index]) if price_index is not None and len(cells) > price_index else None,
                         line_total=self._decimal(cells[total_index]),
                         confidence=1.0,
@@ -333,23 +340,20 @@ class VerificationParser:
             name = self._text(self._first(row, "name", "item", "description", "назив"))
             if not name:
                 continue
+            quantity, unit = sale_quantity(self._first(row, "quantity", "qty", "количина"),
+                                           name, self._first(row, *self._UNIT_KEYS))
             items.append(
                 ReceiptItemDraft(
                     position=index,
                     name_source=name,
-                    quantity=self._decimal(self._first(row, "quantity", "qty", "количина")),
-                    unit=self._unit(name),
+                    quantity=self._decimal(quantity),
+                    unit=unit,
                     unit_price=self._decimal(self._first(row, "unitprice", "price", "јединична цена", "јед цена")),
                     line_total=self._decimal(self._first(row, "totalamount", "totalprice", "total", "укупна цена")),
                     confidence=1.0,
                 )
             )
         return items
-
-    @staticmethod
-    def _unit(name: str) -> str | None:
-        match = re.search(r"/(KOM|KG|L|M|PCS)\b", name.upper())
-        return match.group(1).lower() if match else None
 
     @staticmethod
     def _decimal(value: Any) -> Decimal | None:
@@ -373,7 +377,7 @@ class VerificationParser:
         text = str(value).strip().replace(" UTC", "+00:00")
         for candidate in (text, text.replace(".", "-")):
             try:
-                return datetime.fromisoformat(candidate.replace("Z", "+00:00")).replace(tzinfo=None)
+                return datetime.fromisoformat(candidate.replace("Z", "+00:00"))
             except ValueError:
                 pass
         for fmt in ("%d.%m.%Y. %H:%M:%S", "%d.%m.%Y %H:%M:%S", "%d.%m.%Y. %H:%M", "%d.%m.%Y %H:%M"):

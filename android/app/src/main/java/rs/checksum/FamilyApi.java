@@ -28,6 +28,7 @@ final class FamilyApi {
     private static final String ALIAS = "family-access";
     final String server;
     private final String token;
+    private String session;
 
     FamilyApi(String server, String token) {
         this.server = server.trim().replaceAll("/+$", "");
@@ -40,7 +41,7 @@ final class FamilyApi {
         }
     }
 
-    private static SecretKey key() throws Exception {
+    static synchronized SecretKey key() throws Exception {
         KeyStore store = KeyStore.getInstance("AndroidKeyStore");
         store.load(null);
         if (store.containsAlias(ALIAS)) return (SecretKey) store.getKey(ALIAS, null);
@@ -57,27 +58,43 @@ final class FamilyApi {
         cipher.init(Cipher.ENCRYPT_MODE, key());
         cipher.updateAAD(server.getBytes(StandardCharsets.UTF_8));
         byte[] encrypted = cipher.doFinal(token.getBytes(StandardCharsets.UTF_8));
+        session = Base64.encodeToString(cipher.getIV(), Base64.NO_WRAP);
         prefs.edit().putString("server", server)
-                .putString("iv", Base64.encodeToString(cipher.getIV(), Base64.NO_WRAP))
+                .putString("iv", session)
                 .putString("token", Base64.encodeToString(encrypted, Base64.NO_WRAP)).apply();
     }
 
     static FamilyApi load(SharedPreferences prefs) throws Exception {
         if (!prefs.contains("server")) return null;
         String server = prefs.getString("server", "");
+        String session = prefs.getString("iv", "");
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-        cipher.init(Cipher.DECRYPT_MODE, key(), new GCMParameterSpec(128,
-                Base64.decode(prefs.getString("iv", ""), Base64.NO_WRAP)));
+        cipher.init(Cipher.DECRYPT_MODE, key(), new GCMParameterSpec(128, Base64.decode(session, Base64.NO_WRAP)));
         cipher.updateAAD(server.getBytes(StandardCharsets.UTF_8));
         byte[] decoded = cipher.doFinal(Base64.decode(prefs.getString("token", ""), Base64.NO_WRAP));
-        return new FamilyApi(server, new String(decoded, StandardCharsets.UTF_8));
+        FamilyApi client = new FamilyApi(server, new String(decoded, StandardCharsets.UTF_8));
+        client.session = session;
+        return client;
+    }
+
+    // The random IV changes on every login, even with the same server and token.
+    String session() { return session; }
+
+    boolean active(SharedPreferences prefs) {
+        return session != null && session.equals(prefs.getString("iv", null))
+                && server.equals(prefs.getString("server", null));
     }
 
     static class Failure extends Exception {
-        Failure(String message) { super(message); }
+        final int status;
+        Failure(String message) { this(0, message); }
+        Failure(int status, String message) {
+            super(message);
+            this.status = status;
+        }
     }
 
-    private HttpsURLConnection connection(String path) throws Exception {
+    HttpsURLConnection connection(String path) throws Exception {
         HttpsURLConnection http = (HttpsURLConnection) new URL(server + "/v1/" + path).openConnection();
         http.setInstanceFollowRedirects(false);
         http.setConnectTimeout(10000);
@@ -129,18 +146,23 @@ final class FamilyApi {
                 }
             }
             int status = http.getResponseCode();
-            if (status == 413) throw new Failure("Фото слишком большое. Попробуй обрезать его.");
+            if (status == 413) throw new Failure(status, "Фото слишком большое. Попробуй обрезать его.");
             InputStream stream = status == 200 ? http.getInputStream() : http.getErrorStream();
-            if (stream == null) throw new Failure("Сервер вернул ошибку " + status);
+            if (stream == null) throw new Failure(status, "Сервер вернул ошибку " + status);
             StringBuilder data = new StringBuilder();
             try (BufferedReader reader = new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8))) {
                 String line;
                 while ((line = reader.readLine()) != null) data.append(line);
             }
-            JSONObject json = new JSONObject(data.toString());
+            JSONObject json;
+            try {
+                json = new JSONObject(data.toString());
+            } catch (org.json.JSONException invalid) {
+                throw new Failure(status, "Сервер вернул ошибку " + status);
+            }
             if (status != 200) {
                 Object detail = json.opt("detail");
-                throw new Failure(detail instanceof String ? (String) detail : "Проверь введённые данные");
+                throw new Failure(status, detail instanceof String ? (String) detail : "Проверь введённые данные");
             }
             return json;
         } finally {
