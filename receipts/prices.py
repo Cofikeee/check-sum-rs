@@ -227,18 +227,25 @@ def edit_catalogue(ledger, changes):
 
 
 def set_visibility(ledger, change):
+    result = {"key": change.key, "hidden": change.hidden}
     with ledger._connection() as db:
         db.execute("SELECT pg_advisory_xact_lock(%s)", (WRITE_LOCK,))
         if change.hidden:
             today = db.execute("SELECT current_date AS today").fetchone()["today"]
             items = catalogue(db, published_rows(db), today)
-            if not any(item["key"] == change.key and incomplete(item) for item in items):
+            item = next((p for p in items if p["key"] == change.key), None)
+            if not item or not incomplete(item):
                 raise HTTPException(409, "Товар уже уточнён или удалён. Обнови цены.")
-            db.execute("INSERT INTO meta.price_hidden (product_key) VALUES (%s) ON CONFLICT DO NOTHING",
-                       (change.key,))
+            # A retry from another phone should not move the item to the top.
+            if item["hidden"]:
+                result["hidden_at"] = item["hidden_at"]
+            else:
+                row = db.execute("INSERT INTO meta.price_hidden (product_key) VALUES (%s) RETURNING hidden_at",
+                                 (change.key,)).fetchone()
+                result["hidden_at"] = row["hidden_at"].isoformat()
         else:
             db.execute("DELETE FROM meta.price_hidden WHERE product_key = %s", (change.key,))
-    return {"key": change.key, "hidden": change.hidden}
+    return result
 
 
 def published_rows(db):
@@ -251,7 +258,7 @@ def published_rows(db):
                     ELSE NOT i.edit_pending AND upper(trim(i.name_edit)) NOT IN
                         (upper(trim(i.shop_source)), upper(trim(i.merchant_name_source)))
                END AS has_product,
-               f.source_type, f.id, f.name_source, f.unit_price,
+               f.source_type, f.id, f.receipt_id, f.name_source, f.unit_price,
                raw.unit AS receipt_unit, raw.name_source AS receipt_name,
                coalesce(nullif(r.first_seen_at, ''), nullif(i.created_at, ''))::timestamptz AS added_at
         FROM star.f_purchase f
@@ -263,7 +270,7 @@ def published_rows(db):
         UNION ALL
         SELECT r.receipt_date, NULL, NULL, NULL, NULL,
                r.total - coalesce(sum(f.line_total), 0), NULL, NULL, false, 'adjustment', r.id,
-               NULL, NULL, NULL, NULL, NULL
+               NULL, NULL, NULL, NULL, NULL, NULL
         FROM star.d_receipt r
         LEFT JOIN star.f_purchase f ON f.source_type = 'receipt' AND f.receipt_id = r.id
         WHERE r.currency = 'RSD'

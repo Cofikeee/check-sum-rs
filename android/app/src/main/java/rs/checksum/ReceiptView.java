@@ -26,14 +26,17 @@ final class ReceiptView {
     private final Activity owner;
     private final Ui ui;
     private final Consumer<JSONObject> delete, edit;
+    private final Consumer<PriceLinks.Line> prices;
     private final Runnable queue, duplicates;
     private AlertDialog dialog;
     private ScrollView scroll;
     private JSONObject receipt;
     private boolean original;
+    private long highlighted;
 
     ReceiptView(Activity owner, Ui ui, Consumer<JSONObject> delete,
-                Consumer<JSONObject> edit, Runnable queue, Runnable duplicates) {
+                Consumer<JSONObject> edit, Runnable queue, Runnable duplicates, Consumer<PriceLinks.Line> prices) {
+        this.prices = prices;
         this.edit = edit;
         this.queue = queue;
         this.duplicates = duplicates;
@@ -149,17 +152,25 @@ final class ReceiptView {
     }
 
     static JSONObject find(JSONObject history, JSONObject target) {
+        return find(history, target.optBoolean("manual"), target.optLong("id"));
+    }
+
+    static JSONObject find(JSONObject history, boolean manual, long id) {
         JSONArray rows = history.optJSONArray("entries");
         for (int i = 0; rows != null && i < rows.length(); i++) {
             JSONObject row = rows.optJSONObject(i);
-            if (row != null && row.optLong("id") == target.optLong("id")
-                    && row.optBoolean("manual") == target.optBoolean("manual")) return row;
+            if (row != null && row.optLong("id") == id && row.optBoolean("manual") == manual) return row;
         }
         return null;
     }
 
     void show(JSONObject row) {
+        show(row, 0);
+    }
+
+    void show(JSONObject row, long itemId) {
         close();
+        highlighted = itemId;
         receipt = row;
         original = false;
         scroll = new ScrollView(owner);
@@ -212,6 +223,7 @@ final class ReceiptView {
     private void render() {
         ScrollView viewport = scroll;
         int offset = viewport.getScrollY();
+        boolean firstRender = viewport.getChildCount() == 0;
         viewport.removeAllViews();
         LinearLayout body = ui.box(viewport, false);
         ui.pad(body, 20, 20);
@@ -260,13 +272,34 @@ final class ReceiptView {
             JSONObject item = items.optJSONObject(i);
             if (item == null) continue;
             hasOriginal |= !name(item, "name", "", false).equals(name(item, "name", "", true));
-            ui.gap(body, 18);
-            pair(body, name(item, "name", "Товар", original), money(name(item, "amount", "", sourceRsd)));
+            String title = name(item, "name", "Товар", original);
+            long id = item.optLong("id");
+            ui.gap(body, 8);
+            LinearLayout row = ui.box(body, true);
+            row.setMinimumHeight(ui.dp(48));
+            LinearLayout labels = ui.box(row, false);
+            ui.expand(labels);
+            ui.pad(labels, 0, 5);
+            pair(labels, title, money(name(item, "amount", "", sourceRsd)));
             String quantity = quantityLabel(item, sourceRsd);
-            if (!quantity.isEmpty()) ui.label(body, quantity, 13, ui.muted, false);
+            if (!quantity.isEmpty()) ui.label(labels, quantity, 13, ui.muted, false);
             if (!item.optBoolean("pending", pending) || !item.isNull("category_narrow")
                     || !item.isNull("category_wide"))
-                ui.label(body, categoryLabel(item), 13, ui.value, false);
+                ui.label(labels, categoryLabel(item), 13, ui.value, false);
+            if (!local && !pending && id > 0 && item.optDouble("amount", 0) > 0
+                    && (!receipt.optBoolean("bank") || receipt.optLong("version") > 0)) {
+                PriceLinks.Line link = new PriceLinks.Line(receipt.optBoolean("manual"), receipt.optLong("id"), id);
+                ui.label(row, "  ›", 21, ui.accent, true).setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                row.setFocusable(true);
+                row.setTooltipText("Цены · " + title);
+                row.setOnClickListener(v -> prices.accept(link));
+            }
+            if (highlighted > 0 && highlighted == id) {
+                ui.round(row, ui.secondary, 12);
+                ui.pad(row, 8, 2);
+                if (firstRender) row.post(() -> viewport.scrollTo(0, Math.max(0,
+                        row.getTop() + body.getPaddingTop() - viewport.getHeight() / 3)));
+            }
         }
         ui.gap(body, 20);
         pair(body, "Итого", money(name(receipt, "amount", "", sourceRsd)));

@@ -60,7 +60,8 @@ def test_catalogue_units_uncertain_packs_and_inflation(client, ledger):
     assert other["size"] == "1.5" and other["history"][0]["price"] == "120.00"
     assert [h["price"] for h in milk["history"]] == ["100.00", "125.00"]
     assert unknown["size"] is None and unknown["history"][0]["price"] is None
-    assert eggs["history"][0] == dict(date="2025-02-04", price="5000.00", price_100g="500.00", pack_price="300.00")
+    assert eggs["history"][0] == dict(date="2025-02-04", price="5000.00", price_100g="500.00", pack_price="300.00",
+                                      manual=True, receipt_id=5, item_id=5, total="600.00")
     assert eggs["kind"] == "Kinder Surprise" and eggs["size"] == "0.06" and eggs["unit"] == "kg"
     assert choc["kind"] == "Kinder Chocolate" and choc["size"] == "0.1"
     assert choc["history"][0]["price_100g"] == "200.00"
@@ -572,6 +573,7 @@ def test_added_at_is_first_import_not_purchase_or_rebuild(ledger, client):
 
 
 def test_visibility_shared_between_members_without_affecting_prices_or_edits(ledger, verifier):
+    from datetime import datetime
     from psycopg.conninfo import make_conninfo
     from receipts.family import FamilyLedger
     seed(ledger, ("Shop", "Mleko", "1", "pcs", "2025-01-04", 120),
@@ -590,19 +592,88 @@ def test_visibility_shared_between_members_without_affecting_prices_or_edits(led
         assert client.post(url, json=invalid, headers=auth()).status_code == 422
     for key in ["0"*64, done["key"]]:
         assert client.post(url, json=dict(change, key=key), headers=auth()).status_code == 409
-    for _ in range(2):
-        assert client.post(url, json=change, headers=auth()).json() == change
+    saved = client.post(url, json=change, headers=auth()).json()
+    hidden_at = datetime.fromisoformat(saved["hidden_at"])
+    assert hidden_at.utcoffset() is not None
+    assert saved == dict(change, hidden_at=hidden_at.isoformat())
+    assert client.post(url, json=change, headers=auth("Саша")).json() == saved
     with psycopg.connect(ledger.database_url) as db:
+        assert db.execute("SELECT hidden_at FROM meta.price_hidden").fetchone()[0] == hidden_at
         assert db.execute("SELECT count(*) FROM meta.price_settings").fetchone()[0] == 0
         rebuild(db)
     initialize(ledger.database_url)
     after = client.get(report, headers=auth("Саша")).json()
-    assert after == dict(before, catalogue=[dict(item, hidden=True), other, done])
+    assert after == dict(before, catalogue=[dict(item, hidden=True, hidden_at=saved["hidden_at"]), other, done])
     assert client.get(GET, headers=auth()).json()["catalogue"] == [other, done]
     for _ in range(2):
         assert client.post(url, json=dict(change, hidden=False), headers=auth("Саша")).status_code == 200
     assert client.get(report, headers=auth()).json() == before
-    assert client.post(url, json=change, headers=auth()).status_code == 200
+    again = client.post(url, json=change, headers=auth()).json()
+    assert datetime.fromisoformat(again["hidden_at"]) > hidden_at
     assert client.post(POST, json={"edits": [edit(item, size="1")]}, headers=auth()).status_code == 200
     resolved = client.get(GET, headers=auth()).json()["catalogue"][0]
-    assert not resolved["hidden"] and resolved["history"][0]["price"] == "120.00"
+    assert not resolved["hidden"] and "hidden_at" not in resolved and resolved["history"][0]["price"] == "120.00"
+
+
+def test_receipt_links_keep_line_ids_across_shops_manual_ids_and_sizes(client, ledger):
+    seed(ledger, ("Lidl", "Kinder Čokolada 100G", "1", "pcs", "2024-06-10", 160),
+         ("Maxi", "Kinder Chocolate 150g", "1", "pcs", "2025-02-04", 270))
+    with psycopg.connect(ledger.database_url) as db:
+        db.execute("""
+            INSERT INTO stg.receipts(id, merchant_name_source, receipt_datetime, gross_total, first_seen_at, last_seen_at)
+            VALUES (1, 'DIS', '2025-02-05T12:00:00+01:00', '815', '2025-02-05', '2025-02-05')
+        """)
+        db.execute("""
+            INSERT INTO stg.receipt_items(receipt_id, position, name_source, quantity, unit, unit_price, line_total)
+            VALUES (1, 1, 'Cokolada Ferrero Kinder 100g/KOM', '1', 'kom', '175', '175'),
+                   (1, 2, 'Cokolada Ferrero Kinder 100g/KOM', '2', 'kom', '175', '350'),
+                   (1, 3, 'Pepsi Max 1,5l/L', '1', 'pcs', '145', '145'),
+                   (1, 4, 'Pepsi Max 1.5l/l', '1', 'pcs', '145', '145')
+        """)
+        rebuild(db)
+    manual, large, small, cola, other = client.get(GET, headers=auth()).json()["catalogue"]
+    assert manual["receipt_group"] == small["receipt_group"] != large["receipt_group"]
+    assert manual["key"] != small["key"]
+    assert manual["history"][0]["manual"] and manual["history"][0]["item_id"] == 1
+    assert [(p["manual"], p["receipt_id"], p["item_id"], p["total"]) for p in small["history"]] == [
+        (False, 1, 1, "175.00"), (False, 1, 2, "350.00")]
+    assert cola["receipt_group"] == other["receipt_group"]
+    for bottle in (cola, other):
+        assert not bottle["measured"] and bottle["size"] == "1.5"
+        point, = bottle["history"]
+        assert point["price"] == "96.67" and point["pack_price"] == "145.00"
+    history = client.get("/v1/history?month=2025-02", headers=auth()).json()
+    receipt = next(row for row in history["entries"] if not row["manual"])
+    assert [line["id"] for line in receipt["items"]] == [1, 2, 3, 4]
+    assert receipt["amount"] == "815" and receipt["items"][-1]["unit"] == "pcs"
+
+
+def test_receipt_group_excludes_unrelated_sizes_brands_and_unknown_packs():
+    from receipts.catalogue import _receipt_group
+    attrs = dict(name="Sok 1000ml", kind="Сок", brand="A", variant="яблоко",
+                 unit="l", size="1", measured=False, key="shop1")
+
+    def identity(**changes):
+        return _receipt_group(attrs | changes)
+
+    assert identity() == identity(key="shop2", name="SOK 1 L", group="Любимые")
+    for change in (dict(size="0.5"), dict(unit="kg"), dict(name="Sok 2x500ml"),
+                   dict(brand="B"), dict(variant="груша"), dict(measured=True), dict(name="Sok Light 1L")):
+        assert identity() != identity(**change)
+    assert identity(size=None) != identity(size=None, key="shop2")
+
+
+def test_store_aliases_do_not_expand_to_every_product_in_the_category():
+    from receipts.catalogue import _receipt_group
+
+    def milk(name, **fields):
+        product = dict(name=name, kind="Mleko", brand="Zdravo", variant="длительного хранения · 2%",
+                       unit="l", size="1", measured=False, key="a")
+        return _receipt_group(product | fields)
+
+    first = milk("IML.MLEKO TR.ZDRAVO SUB.2% 1L")
+    assert first == milk("ZDRAVO TRAJNO MLEKO 2%1L IMLEK", key="b")
+    assert first != milk("ZDRAVO TRAJNO MLEKO 2% 2x500ml")
+    assert first != milk("Mleko 1L", variant="3,2%")
+    assert first != milk("Mleko 1L", kind="Sveže mleko")
+    assert first != milk("Mleko BIO 2% 1L")

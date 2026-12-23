@@ -31,7 +31,9 @@ import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -90,6 +92,7 @@ public final class MainActivity extends ComponentActivity {
     private boolean syncing;
     private boolean shops;
     private ReceiptView receipts;
+    private final Set<PriceDialog> priceDialogs = new HashSet<>();
     private boolean resumed;
     private final Runnable poll = this::pollHistory;
     private YearMonth month = YearMonth.now(OfflineStore.ZONE);
@@ -104,8 +107,7 @@ public final class MainActivity extends ComponentActivity {
         Months months = new ViewModelProvider(this).get(Months.class);
         cache = months.cache;
         ui = new Ui(this);
-        receipts = new ReceiptView(this, ui, this::deletePurchase, this::editPurchase,
-                this::showQueue, this::showDuplicates);
+        receipts = receiptView();
         root = ui.box(null, false);
         root.setBackgroundColor(ui.paper);
         ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
@@ -172,6 +174,7 @@ public final class MainActivity extends ComponentActivity {
     }
 
     @Override protected void onDestroy() {
+        closePrices();
         receipts.close();
         readers.shutdown();
         cache.cancelRequests();
@@ -277,6 +280,7 @@ public final class MainActivity extends ComponentActivity {
         syncId++;
         syncing = busy = false;
         root.removeCallbacks(poll);
+        closePrices();
         receipts.close();
         pager = null;
         member = "Семья";
@@ -418,10 +422,28 @@ public final class MainActivity extends ComponentActivity {
         status.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
     }
 
+    private ReceiptView receiptView() {
+        return new ReceiptView(this, ui, this::deletePurchase, this::editPurchase,
+                this::showQueue, this::showDuplicates, line -> openPrices(month, line));
+    }
+
+    private void openPrices(YearMonth target, PriceLinks.Line line) {
+        if (api == null) return;
+        PriceDialog prices = new PriceDialog(this, ui, api, executor, receiptView());
+        priceDialogs.add(prices);
+        prices.show(target, line, () -> priceDialogs.remove(prices));
+    }
+
+    private void closePrices() {
+        for (PriceDialog dialog : new HashSet<>(priceDialogs)) dialog.close();
+        priceDialogs.clear();
+    }
+
     private void deletePurchase(JSONObject row) { deletePurchase(row, null); }
 
     private void deletePurchase(JSONObject row, String replace) {
         if (api == null || busy) return;
+        closePrices();
         Map<String, Object> key = new HashMap<>();
         key.put("id", row.optLong("id"));
         key.put("manual", row.optBoolean("manual"));
@@ -432,12 +454,14 @@ public final class MainActivity extends ComponentActivity {
 
     private void editPurchase(JSONObject row) {
         if (api == null || busy) return;
+        closePrices();
         receipts.close();
         new PurchaseEditor(this, ui, api, executor).show(row, body -> submit("purchases/edit", body, row));
     }
 
     private void showDuplicates() {
         if (api == null || busy) return;
+        closePrices();
         receipts.close();
         new DuplicateReview(this, ui, api, executor).show(() -> synchronize(true));
     }
@@ -497,6 +521,7 @@ public final class MainActivity extends ComponentActivity {
 
     private void showQueue() {
         if (store == null || busy) return;
+        closePrices();
         receipts.close();
         new OfflineQueueDialog(this, store, readers, (action, row) -> {
             String id = action.optString("id");
@@ -529,7 +554,7 @@ public final class MainActivity extends ComponentActivity {
         status.setOnClickListener(v -> showQueue());
         pager = new MonthPager(root, ui, receipts, cache, month, summary, shops,
                 this::selected, this::chooseMonth, () -> synchronize(true),
-                target -> new PriceDialog(this, ui, api, executor).show(target));
+                target -> openPrices(target, null));
         LinearLayout actions = ui.box(root, true);
         ui.pad(actions, 16, 12);
         ui.expand(ui.brandButton(actions, "Сканировать QR", true, () -> {

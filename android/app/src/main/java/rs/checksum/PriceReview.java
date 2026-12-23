@@ -2,6 +2,7 @@ package rs.checksum;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.SharedPreferences;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
@@ -19,6 +20,8 @@ import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
 
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.Collections;
 import java.util.List;
 import java.util.Set;
@@ -31,10 +34,13 @@ import rs.checksum.PriceCatalogue.Order;
 
 /** One searchable list for all unresolved products or a single comparison group. */
 final class PriceReview {
+    private static final DateTimeFormatter HIDDEN_TIME = DateTimeFormatter.ofPattern("dd.MM.yy HH:mm", Ui.RU);
     private final Activity owner;
+    private final SharedPreferences preferences;
     private final Ui ui;
     private final Group group;
     private final Consumer<Item> edit;
+    private final Consumer<Item> receipts;
     private final BiConsumer<Item, Boolean> change;
     private final Set<String> saving;
     private final Rows adapter = new Rows();
@@ -46,17 +52,20 @@ final class PriceReview {
     private PriceCatalogue catalogue;
     private List<Item> items = Collections.emptyList();
     private boolean all, hidden;
-    private Order order = Order.NEWEST_FIRST;
+    private Order order;
 
     PriceReview(Activity owner, Ui ui, PriceCatalogue catalogue, Group group, boolean all, String initial,
-                Set<String> saving, Consumer<Item> edit, BiConsumer<Item, Boolean> change) {
+                Set<String> saving, Consumer<Item> edit, BiConsumer<Item, Boolean> change, Consumer<Item> receipts) {
         this.owner = owner;
+        preferences = owner.getSharedPreferences("appearance", Activity.MODE_PRIVATE);
+        order = savedOrder();
         this.ui = ui;
         this.catalogue = catalogue;
         this.group = group;
         this.all = all;
         this.saving = saving;
         this.edit = edit;
+        this.receipts = receipts;
         this.change = change;
 
         LinearLayout content = ui.box(null, false);
@@ -108,6 +117,7 @@ final class PriceReview {
         switchList.setOnClickListener(v -> {
             dismissKeyboard();
             hidden = !hidden;
+            order = savedOrder();
             render(true);
         });
         query.addTextChangedListener(new TextWatcher() {
@@ -134,15 +144,25 @@ final class PriceReview {
         owner.getSystemService(InputMethodManager.class).hideSoftInputFromWindow(query.getWindowToken(), 0);
     }
 
+    private String orderKey() { return hidden ? "prices.hiddenOrder" : "prices.reviewOrder"; }
+
+    private Order savedOrder() {
+        List<Order> choices = Order.choices(hidden);
+        String saved = preferences.getString(orderKey(), "");
+        for (Order choice : choices) if (choice.name().equals(saved)) return choice;
+        return choices.get(0);
+    }
+
     private void chooseOrder() {
         dismissKeyboard();
-        Order[] choices = Order.values();
-        String[] labels = new String[choices.length];
-        for (int i = 0; i < choices.length; i++) labels[i] = choices[i].label;
+        List<Order> choices = Order.choices(hidden);
+        String[] labels = new String[choices.size()];
+        for (int i = 0; i < choices.size(); i++) labels[i] = choices.get(i).label;
         new AlertDialog.Builder(owner).setTitle("Сортировка")
-                .setSingleChoiceItems(labels, order.ordinal(), (d, i) -> {
+                .setSingleChoiceItems(labels, choices.indexOf(order), (d, i) -> {
                     d.dismiss();
-                    order = choices[i];
+                    order = choices.get(i);
+                    preferences.edit().putString(orderKey(), order.name()).apply();
                     render(true);
                 }).setNegativeButton("Отмена", null).show();
     }
@@ -194,7 +214,7 @@ final class PriceReview {
     private final class Row {
         final LinearLayout root = ui.box(null, false);
         final LinearLayout card = ui.card(root, ui.surface);
-        final TextView name, shop, price, reason;
+        final TextView name, shop, price, reason, links;
         final ImageButton eye;
         Item item;
 
@@ -211,7 +231,17 @@ final class PriceReview {
             });
             price = ui.label(card, "", 14, ui.value, true);
             ui.gap(card, 5);
-            reason = ui.label(card, "", 14, ui.accent, true);
+            LinearLayout bottom = ui.box(card, true);
+            reason = ui.label(bottom, "", 14, ui.accent, true);
+            ui.expand(reason);
+            links = ui.label(bottom, "", 14, ui.accent, true);
+            links.setMinimumHeight(ui.dp(48));
+            links.setGravity(Gravity.CENTER_VERTICAL);
+            links.setFocusable(true);
+            links.setOnClickListener(v -> {
+                dismissKeyboard();
+                receipts.accept(item);
+            });
             card.setFocusable(true);
             card.setOnClickListener(v -> {
                 if (saving.contains(item.key())) return;
@@ -223,8 +253,14 @@ final class PriceReview {
         void bind(Item entry) {
             item = entry;
             name.setText(item.name());
-            String date = item.addedAt() == null ? PriceText.date(item.last().date())
-                    : "добавлен " + PriceText.date(item.addedAt().toLocalDate());
+            String date;
+            if (hidden && order != Order.NEWEST_FIRST && order != Order.OLDEST_FIRST) {
+                OffsetDateTime time = catalogue.hiddenAt(item);
+                date = time == null ? "дата скрытия неизвестна" : "скрыт " + time.format(HIDDEN_TIME);
+            } else {
+                date = item.addedAt() == null ? PriceText.date(item.last().date())
+                        : "добавлен " + PriceText.date(item.addedAt().toLocalDate());
+            }
             shop.setText(owner.getString(R.string.review_shop_date,
                     item.shop().isEmpty() ? "Без магазина" : item.shop(), date));
             String line = "";
@@ -233,6 +269,9 @@ final class PriceReview {
             price.setText(line);
             price.setVisibility(line.isEmpty() ? View.GONE : View.VISIBLE);
             reason.setText(owner.getString(R.string.review_missing, item.missing()));
+            int count = catalogue.links.count(item);
+            links.setVisibility(count == 0 ? View.GONE : View.VISIBLE);
+            links.setText(owner.getString(R.string.product_receipts, count));
             boolean busy = saving.contains(item.key());
             eye.setEnabled(!busy);
             eye.setAlpha(busy ? 0.35f : 1f);

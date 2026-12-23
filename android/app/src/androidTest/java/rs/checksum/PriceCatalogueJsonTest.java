@@ -69,6 +69,7 @@ public final class PriceCatalogueJsonTest extends TestCase {
     public void testHiddenProductAndImportTimeRoundTripFromCache() throws Exception {
         JSONObject data = new JSONObject("{as_of:'2026-12-22',catalogue:[{key:'key',version:0,"
                 + "name:'MLEKO',shop:'Lidl',kind:null,brand:null,variant:null,group:null,hidden:true,"
+                + "hidden_at:'2026-12-22T10:30:25.123456+01:00',"
                 + "added_at:'2026-12-21T18:05:06.123456+01:00',unit:null,size:null,measured:false,"
                 + "history:[{date:'2026-12-02',price:null,pack_price:'90'}]}]}");
         PriceCatalogue catalogue = PriceCatalogue.read(new JSONObject(data.toString()));
@@ -76,6 +77,7 @@ public final class PriceCatalogueJsonTest extends TestCase {
         assertTrue(catalogue.find(false, "").unknown().isEmpty());
         var item = catalogue.review(null, false, "Lidl", true, PriceCatalogue.Order.NEWEST_FIRST).get(0);
         assertEquals("2026-12-21", item.added().toLocalDate().toString());
+        assertEquals("2026-12-22T10:30:25.123456+01:00", catalogue.hiddenAt(item).toString());
         assertEquals("2026-12-02", item.last().date().toString());
     }
 }

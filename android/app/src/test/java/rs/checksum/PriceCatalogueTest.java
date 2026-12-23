@@ -198,7 +198,7 @@ public final class PriceCatalogueTest {
         Item known = item("Fresh", "Shop", "Sveže mleko", "", "", "", "l", "1", "100", "100", 0);
         PriceCatalogue data = new PriceCatalogue(TODAY, List.of(one, two, known));
         Group group = data.find(false, "").groups().get(0);
-        data.setHidden(one.key(), true);
+        data.setHidden(one.key(), true, null);
         assertTrue(data.find(false, "").unknown().isEmpty());
         assertEquals(1, data.find(false, "milk").hiddenCount());
         assertEquals(0, data.find(false, "lidl").hiddenCount());
@@ -207,9 +207,52 @@ public final class PriceCatalogueTest {
         assertEquals(List.of(two), data.review(null, true, "milk", false, Order.NAME_ASC));
         assertTrue(data.review(null, false, "milk", false, Order.NAME_ASC).isEmpty());
         assertEquals(List.of(known), data.items(group, false));
-        data.setHidden(one.key(), false);
+        data.setHidden(one.key(), false, null);
         assertEquals(List.of(one), data.find(false, "").unknown());
         assertEquals(0, data.find(true, "").hiddenCount());
         assertTrue(data.review(null, true, "", true, Order.NAME_ASC).isEmpty());
+    }
+
+    @Test public void reviewOrdersByDistinctReceiptCountAndKeepsTheDisplayedCount() {
+        Item once = draft("a", "Alpha", "Lidl", 2, "2026-12-21T09:30:00+01:00");
+        Item twice = draft("b", "Beta", "Maxi", 1, "2026-12-20T09:30:00+01:00");
+        Item old = draft("c", "Other", "Lidl", 99, "2026-08-10T12:00:00Z");
+        PriceCatalogue data = new PriceCatalogue(TODAY, List.of(once, twice, old));
+        for (int n = 1; n <= 3; n++) {
+            data.links.add(once, "a", new PriceLinks.Line(false, 1, n), once.last(), BigDecimal.ONE);
+            data.links.add(old, "c", new PriceLinks.Line(false, n + 5, n + 10), old.last(), BigDecimal.ONE);
+        }
+        for (int n = 1; n <= 2; n++)
+            data.links.add(twice, "b", new PriceLinks.Line(false, n + 1, n + 3), twice.last(), BigDecimal.ONE);
+        assertEquals(1, data.links.count(once));
+        assertEquals(List.of(twice, once), data.review(null, false, "", false, Order.MOST_RECEIPTS));
+        assertEquals(List.of(old, twice, once), data.review(null, true, "", false, Order.MOST_RECEIPTS));
+        assertEquals(List.of(once, twice, old), data.review(null, true, "", false, Order.FEWEST_RECEIPTS));
+        assertEquals(List.of(old, once), data.review(null, true, "Lidl", false, Order.MOST_RECEIPTS));
+        assertTrue(Order.choices(true).containsAll(Order.choices(false)));
+        assertFalse(Order.choices(false).contains(Order.LAST_HIDDEN));
+        data.setHidden(once.key(), true, OffsetDateTime.parse("2026-12-22T17:00:00+01:00"));
+        data.setHidden(twice.key(), true, OffsetDateTime.parse("2026-12-22T15:00:00+01:00"));
+        assertEquals(List.of(twice, once), data.review(null, true, "", true, Order.MOST_RECEIPTS));
+        assertEquals(List.of(once, twice), data.review(null, true, "", true, Order.FEWEST_RECEIPTS));
+        assertEquals(List.of(once, twice), data.review(null, true, "", true, Order.LAST_HIDDEN));
+    }
+
+    @Test public void hiddenOrdersUseActualInstantsWithUnknownDatesLastAndRespectRestore() {
+        Item a = draft("a", "Alpha", "Lidl", 0, "2026-12-21T09:30:00+01:00");
+        Item b = draft("b", "Beta", "Lidl", 1, "2026-12-20T09:30:00+01:00");
+        Item old = draft("c", "Cached", "Maxi", 2, "2026-12-18T12:00:00Z");
+        PriceCatalogue data = new PriceCatalogue(TODAY, List.of(a, b, old));
+        data.setHidden(a.key(), true, OffsetDateTime.parse("2026-12-22T12:00:01+01:00"));
+        data.setHidden(b.key(), true, OffsetDateTime.parse("2026-12-22T11:00:03Z"));
+        data.setHidden(old.key(), true, null);
+        assertEquals(List.of(b, a, old), data.review(null, true, "", true, Order.LAST_HIDDEN));
+        assertEquals(List.of(a, b, old), data.review(null, true, "", true, Order.FIRST_HIDDEN));
+        assertEquals(List.of(a, b), data.review(null, true, "lidl", true, Order.NEWEST_FIRST));
+        data.setHidden(a.key(), false, null);
+        assertNull(data.hiddenAt(a));
+        assertEquals(List.of(b, old), data.review(null, true, "", true, Order.LAST_HIDDEN));
+        data.setHidden(a.key(), true, OffsetDateTime.parse("2026-12-22T13:00:00+01:00"));
+        assertEquals(List.of(a, b, old), data.review(null, true, "", true, Order.LAST_HIDDEN));
     }
 }

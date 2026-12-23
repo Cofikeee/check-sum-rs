@@ -9,7 +9,7 @@ from unicodedata import normalize
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from .packaging import labelled_in_grams, measured_unit, package_size, receipt_unit, source_count
+from .packaging import labelled_in_grams, measured_unit, package_size, receipt_unit, source_count, without_pack_measure
 
 CENT = Decimal("0.01")
 Label = Annotated[str, Field(max_length=80)]
@@ -296,10 +296,38 @@ def _attributes(name, label, measure):
     return dict(kind=kind, brand=brand, variant=variant, unit=unit, size=size)
 
 
+def _receipt_group(product):
+    """A retail variant across shops, independent of comparison groups and filters."""
+    unit, size = product["unit"], product["size"]
+    if not unit or not size:
+        return product["key"]  # Unknown packs cannot reliably match across shops.
+    name, kind, brand, variant = (product[k] or "" for k in ("name", "kind", "brand", "variant"))
+    if not product["measured"]:
+        name = without_pack_measure(name, unit, Decimal(size))
+    name = normalize("NFC", name.upper()).translate(str.maketrans("ČĆŠŽ", "CCSZ"))
+    name = " ".join(re.sub(r"(?<=\d),(?=\d)", ".", name).split())
+    # Only established aliases may override the label. Kind + brand alone
+    # would also join different flavours sold in the same package.
+    if kind == "Kinder Chocolate" and brand == "Kinder" and re.fullmatch(
+            r"(?:COKOLADA (?:FERRERO )?KINDER|KINDER (?:COKOLADA|CHOCOLATE))(?: (?:T\s*\d+|FER|FERRERO))*", name):
+        name = "KINDER CHOCOLATE"
+    elif (kind in {"Mleko", "Sveže mleko"} and brand and "%" in variant
+          and not package_size(name, unit) and not re.search(r"\b(?:BIO|ORGANIC|BARISTA)\b", name)):
+        name = kind
+    elif re.fullmatch(r"(?:SOK )?PEPSI", name) and variant in {"", "сок"}:
+        name, variant = "PEPSI", ""
+    elif (variant in {"", "чили", "рёбрастые чили"}
+          and re.fullmatch(r"(?:CIPS REBRASTI CH?ILI CHIPSY|CHIPSY REBRASTI CH?ILI(?: /\d+)?)", name)):
+        name, variant = "CHIPSY REBRASTI CILI", ""
+    parts = [name, kind.casefold(), brand.casefold(), variant.casefold(), unit, size, product["measured"]]
+    return sha256(json.dumps(parts, ensure_ascii=False).encode()).hexdigest()
+
+
 def catalogue(db, rows, today):
     labels = {r["name_normalized"]: r for r in db.execute("SELECT * FROM meta.price_labels")}
     settings = {r["product_key"]: r for r in db.execute("SELECT * FROM meta.price_settings")}
-    hidden = {r["product_key"] for r in db.execute("SELECT product_key FROM meta.price_hidden")}
+    hidden = {r["product_key"]: r["hidden_at"] for r in db.execute(
+        "SELECT product_key, hidden_at FROM meta.price_hidden")}
     products = {}
     per_hundred = set()
     rows = [row for row in rows if comparable(row, today)]
@@ -360,7 +388,10 @@ def catalogue(db, rows, today):
         # The receipt total is rounded. For validated loose produce the
         # printed rate is more accurate than dividing it back by a small weight.
         rate = row["unit_price"] if weighed else cost / amount if amount else None
+        manual = row["source_type"] == "manual"
         point = dict(date=row["purchase_date"].isoformat(),
+                     receipt_id=row["id"] if manual else row["receipt_id"], manual=manual,
+                     item_id=row["id"], total=_money(cost),
                      price=_money(rate) if rate is not None else None,
                      pack_price=None if product["measured"] else _money(cost / sold))
         if product["unit"] == "kg" and amount:
@@ -376,6 +407,9 @@ def catalogue(db, rows, today):
         if product["added_at"]:
             product["added_at"] = product["added_at"].isoformat()
         product["hidden"] = product["key"] in hidden and incomplete(product)
+        if product["hidden"]:
+            product["hidden_at"] = hidden[product["key"]].isoformat()
+        product["receipt_group"] = _receipt_group(product)
         if product["unit"] == "kg" and _group(product) not in per_hundred:
             for point in product["history"]:
                 point.pop("price_100g", None)

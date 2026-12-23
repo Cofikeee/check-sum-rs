@@ -3,4 +3,6 @@
     <string name="review_hidden_title">Скрытые товары · %1$d</string>
     <string name="review_shop_date">%1$s · %2$s</string>
     <string name="review_missing">%1$s  ›</string>
+    <string name="product_receipts">Чеки · %1$d  ›</string>
+    <string name="receipt_manual">%1$s · вручную</string>
 </resources>

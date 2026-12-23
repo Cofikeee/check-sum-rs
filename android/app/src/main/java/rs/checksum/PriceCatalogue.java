@@ -10,10 +10,10 @@ import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -93,12 +93,14 @@ final class PriceCatalogue {
             return "Всего " + PriceText.size(contents, unit) + " · " + rate;
         }
 
-        String description() {
+        String description() { return description(true); }
+
+        String description(boolean includeName) {
             List<String> parts = new ArrayList<>();
             parts.add(shop.isEmpty() ? "Без магазина" : shop);
             if (!brand.isEmpty()) parts.add(brand);
             if (!variant.isEmpty()) parts.add(variant);
-            if (brand.isEmpty() && variant.isEmpty()) parts.add(name);
+            if (includeName && brand.isEmpty() && variant.isEmpty()) parts.add(name);
             if (measured) parts.add(switch (unit) {
                 case "kg" -> "на вес";
                 case "l" -> "на розлив";
@@ -141,8 +143,12 @@ final class PriceCatalogue {
     record Results(List<Group> groups, List<Item> unknown, int hiddenCount) {}
 
     enum Order {
-        NEWEST_FIRST("По дате добавления ↓", "Сначала новые"),
-        OLDEST_FIRST("По дате добавления ↑", "Сначала старые"),
+        MOST_RECEIPTS("По числу чеков ↓", "Сначала больше чеков"),
+        FEWEST_RECEIPTS("По числу чеков ↑", "Сначала меньше чеков"),
+        LAST_HIDDEN("По дате скрытия ↓", "Сначала недавно скрытые"),
+        FIRST_HIDDEN("По дате скрытия ↑", "Сначала давно скрытые"),
+        NEWEST_FIRST("По дате добавления ↓", "Сначала недавно добавленные"),
+        OLDEST_FIRST("По дате добавления ↑", "Сначала давно добавленные"),
         NAME_ASC("По названию ↑", "По названию · А–Я"),
         NAME_DESC("По названию ↓", "По названию · Я–А");
 
@@ -153,12 +159,29 @@ final class PriceCatalogue {
             this.label = label;
         }
 
-        Comparator<Item> comparator() {
+        static List<Order> choices(boolean hidden) {
+            List<Order> options = new ArrayList<>();
+            if (hidden) {
+                options.add(LAST_HIDDEN);
+                options.add(FIRST_HIDDEN);
+            }
+            options.addAll(Arrays.asList(MOST_RECEIPTS, FEWEST_RECEIPTS, NEWEST_FIRST, OLDEST_FIRST, NAME_ASC, NAME_DESC));
+            return options;
+        }
+
+        Comparator<Item> comparator(PriceCatalogue catalogue) {
             Collator alphabet = Collator.getInstance(Ui.RU);
             alphabet.setStrength(Collator.PRIMARY);
             Comparator<Item> byName = Comparator.comparing(Item::name, alphabet);
             Comparator<Item> byDate = Comparator.comparing(Item::added, OffsetDateTime.timeLineOrder());
+            Comparator<Item> byCount = Comparator.comparingInt(catalogue.links::count);
+            Comparator<OffsetDateTime> time = OffsetDateTime.timeLineOrder();
             Comparator<Item> sort = switch (this) {
+                case MOST_RECEIPTS -> byCount.reversed().thenComparing(byDate.reversed()).thenComparing(byName);
+                case FEWEST_RECEIPTS -> byCount.thenComparing(byDate.reversed()).thenComparing(byName);
+                // Older offline catalogues have only a boolean. Undated rows go last in either direction.
+                case LAST_HIDDEN, FIRST_HIDDEN -> Comparator.comparing(catalogue::hiddenAt,
+                        Comparator.nullsLast(this == LAST_HIDDEN ? time.reversed() : time)).thenComparing(byName);
                 case NEWEST_FIRST -> byDate.reversed().thenComparing(byName);
                 case OLDEST_FIRST -> byDate.thenComparing(byName);
                 case NAME_ASC -> byName;
@@ -174,14 +197,20 @@ final class PriceCatalogue {
             .thenComparing(NEWEST);
 
     final LocalDate asOf;
+    final PriceLinks links;
     final Set<String> kinds = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
     final Set<String> groups = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
     private final Map<String, String> index = new HashMap<>();
     private final Results recent, all;
-    private final Set<String> hidden = new HashSet<>();
+    private final Map<String, OffsetDateTime> hidden = new HashMap<>();
 
     PriceCatalogue(LocalDate asOf, List<Item> items) {
+        this(asOf, items, new PriceLinks());
+    }
+
+    private PriceCatalogue(LocalDate asOf, List<Item> items, PriceLinks links) {
         this.asOf = asOf;
+        this.links = links;
         List<Item> current = new ArrayList<>();
         LocalDate start = asOf.minusDays(89);
         for (Item item : items) {
@@ -198,10 +227,11 @@ final class PriceCatalogue {
     static PriceCatalogue read(JSONObject data) throws JSONException {
         JSONArray rows = data.getJSONArray("catalogue");
         List<Item> items = new ArrayList<>(rows.length());
-        Set<String> hiddenKeys = new HashSet<>();
+        PriceLinks links = new PriceLinks();
+        Map<String, OffsetDateTime> hiddenKeys = new HashMap<>();
         for (int i = 0; i < rows.length(); i++) {
             JSONObject row = rows.getJSONObject(i);
-            if (row.optBoolean("hidden")) hiddenKeys.add(row.getString("key"));
+            if (row.optBoolean("hidden")) hiddenKeys.put(row.getString("key"), readHiddenAt(row));
             JSONArray points = row.getJSONArray("history");
             if (points.length() == 0) throw new JSONException("Empty price history");
             List<Point> history = new ArrayList<>(points.length());
@@ -215,14 +245,22 @@ final class PriceCatalogue {
             JSONObject purchase = row.optJSONObject("last_purchase");
             Sale sale = purchase == null ? null : new Sale(decimal(purchase, "quantity"), text(purchase, "unit"),
                     decimal(purchase, "unit_price"), decimal(purchase, "total"), text(purchase, "category"));
-            items.add(new Item(row.getString("key"), row.getLong("version"), row.getString("name"),
+            Item item = new Item(row.getString("key"), row.getLong("version"), row.getString("name"),
                     text(row, "shop"), text(row, "kind"), text(row, "brand"), text(row, "variant"),
                     text(row, "group"), text(row, "unit"), decimal(row, "size"), row.getBoolean("measured"), history, sale,
                     row.optBoolean("weight_option"),
-                    row.isNull("added_at") ? null : OffsetDateTime.parse(row.getString("added_at"))));
+                    row.isNull("added_at") ? null : OffsetDateTime.parse(row.getString("added_at")));
+            items.add(item);
+            String group = text(row, "receipt_group");
+            for (int n = 0; !group.isEmpty() && n < points.length(); n++) {
+                JSONObject point = points.getJSONObject(n);
+                PriceLinks.Line line = new PriceLinks.Line(point.optBoolean("manual"),
+                        point.optLong("receipt_id"), point.optLong("item_id"));
+                links.add(item, group, line, history.get(n), decimal(point, "total"));
+            }
         }
-        PriceCatalogue catalogue = new PriceCatalogue(LocalDate.parse(data.getString("as_of")), items);
-        catalogue.hidden.addAll(hiddenKeys);
+        PriceCatalogue catalogue = new PriceCatalogue(LocalDate.parse(data.getString("as_of")), items, links);
+        catalogue.hidden.putAll(hiddenKeys);
         return catalogue;
     }
 
@@ -267,8 +305,14 @@ final class PriceCatalogue {
         return words;
     }
 
-    void setHidden(String key, boolean value) {
-        if (value) hidden.add(key);
+    static OffsetDateTime readHiddenAt(JSONObject row) throws JSONException {
+        return row.isNull("hidden_at") ? null : OffsetDateTime.parse(row.getString("hidden_at"));
+    }
+
+    OffsetDateTime hiddenAt(Item item) { return hidden.get(item.key()); }
+
+    void setHidden(String key, boolean value, OffsetDateTime hiddenAt) {
+        if (value) hidden.put(key, hiddenAt);
         else hidden.remove(key);
     }
 
@@ -289,7 +333,7 @@ final class PriceCatalogue {
         int count = 0;
         for (Item item : source.unknown()) {
             if (!matches(item, words)) continue;
-            if (hidden.contains(item.key())) count++;
+            if (hidden.containsKey(item.key())) count++;
             else unknown.add(item);
         }
         return new Results(hits, unknown, count);
@@ -317,12 +361,12 @@ final class PriceCatalogue {
         String[] words = keywords(query);
         List<Item> result = new ArrayList<>();
         for (Item item : (entireHistory ? all : recent).unknown()) {
-            if (hidden.contains(item.key()) != hiddenOnly || !matches(item, words)) continue;
+            if (hidden.containsKey(item.key()) != hiddenOnly || !matches(item, words)) continue;
             if (selected == null || (item.title().equalsIgnoreCase(selected.title)
                     && selected.manual == !item.group().isEmpty()
                     && (item.unit().isEmpty() || item.unit().equals(selected.unit)))) result.add(item);
         }
-        if (order != null) result.sort(order.comparator());
+        if (order != null) result.sort(order.comparator(this));
         return result;
     }
 

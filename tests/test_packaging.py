@@ -113,3 +113,12 @@ def test_incompatible_target_unit(name, unit):
 ])
 def test_receipt_abbreviations_and_model_codes(name, unit, amount):
     assert package_size(name, unit) == (Decimal(amount) if amount else None)
+
+
+def test_labelled_bottle_with_litre_suffix_and_explicit_sale_units():
+    from receipts.packaging import receipt_unit, sale_unit
+    assert receipt_unit("Pepsi Max 1,5L/L", "pcs") == "pcs"
+    assert sale_unit("Pepsi max 1.5l/l") == "pcs"
+    assert sale_unit("Pepsi Max 1.5L/L", "l") == "l"
+    assert sale_unit("Sok/L") == "l"
+    assert sale_unit("BMB-95,271012450080 /LIT") == "l"

@@ -58,6 +58,10 @@ def sale_unit(name: str, explicit=None) -> str | None:
     # alone is not sufficient evidence that the till weighed the sale.
     if unit == "kg" and labelled_in_grams(text):
         return None
+    # Bottles can be printed as "Pepsi Max 1,5L/L". An explicit unit
+    # supplied by the till still wins over the suffix (see above).
+    if unit == "l" and package_size(text, "l"):
+        return "pcs"
     return unit
 
 
@@ -135,3 +139,14 @@ def source_count(source: str) -> Decimal | None:
     if re.search(r"\d+\s*(?:KOM|КОМ)\.?\s*/(?:KOM|КОМ|PCS)(?:/\d+)?$", source):
         return package_size(source, "pcs")
     return None
+
+
+def without_pack_measure(name: str, unit: str, size: Decimal) -> str:
+    """Remove a confirmed single measure, retaining counts such as 2×500 ml."""
+    name = name.upper()
+    if unit not in {"kg", "l"} or package_size(name, unit) != size:
+        return name
+    match = _PACK.search(name)
+    if match[1] or match[4]:
+        return name
+    return name[:match.start()] + " " + name[match.end():]

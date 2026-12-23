@@ -11,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
 import java.time.YearMonth;
 import java.time.ZoneId;
 import java.util.UUID;
@@ -76,7 +77,7 @@ final class OfflineStore {
         }
     }
 
-    void updateVisibility(String name, String key, boolean hidden) throws Exception {
+    void updateVisibility(String name, String key, boolean hidden, OffsetDateTime hiddenAt) throws Exception {
         synchronized (LOCK) {
             JSONObject data = read(name);
             if (data == null) return;
@@ -85,6 +86,8 @@ final class OfflineStore {
                 JSONObject item = items.getJSONObject(i);
                 if (key.equals(item.getString("key"))) {
                     item.put("hidden", hidden);
+                    if (hidden && hiddenAt != null) item.put("hidden_at", hiddenAt.toString());
+                    else item.remove("hidden_at");
                     write(name, data);
                     return;
                 }

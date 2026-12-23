@@ -19,6 +19,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.math.BigDecimal;
+import java.time.OffsetDateTime;
 import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -44,6 +45,10 @@ final class PriceDialog {
     private final Ui ui;
     private final FamilyApi api;
     private final ExecutorService executor;
+    private final ReceiptView receipts;
+    private PriceLinks.Line selected;
+    private AlertDialog historySheet;
+    private PriceReceipts receiptList;
     private AlertDialog dialog;
     private ScrollView scroll;
     private LinearLayout body;
@@ -59,15 +64,18 @@ final class PriceDialog {
     private final Set<String> saving = new HashSet<>();
     private volatile int request;
 
-    PriceDialog(Activity owner, Ui ui, FamilyApi api, ExecutorService executor) {
+    PriceDialog(Activity owner, Ui ui, FamilyApi api, ExecutorService executor, ReceiptView receipts) {
         this.owner = owner;
         this.ui = ui;
         this.api = api;
         this.executor = executor;
+        this.receipts = receipts;
     }
 
-    void show(YearMonth month) {
+    void show(YearMonth month, PriceLinks.Line selected, Runnable dismissed) {
         this.month = month;
+        this.selected = selected;
+        all = selected != null;
         LinearLayout panel = ui.box(null, false);
         LinearLayout bar = ui.box(panel, true);
         bar.setPadding(ui.dp(18), ui.dp(8), ui.dp(6), 0);
@@ -76,6 +84,7 @@ final class PriceDialog {
         ui.icon(bar, R.drawable.ic_clear, "Закрыть", () -> dialog.dismiss());
 
         LinearLayout search = ui.box(panel, true);
+        if (selected != null) search.setVisibility(View.GONE);
         ui.pad(search, 16, 0);
         query = ui.field(search, "Товар, группа, бренд, магазин",
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
@@ -98,10 +107,20 @@ final class PriceDialog {
         body = ui.box(scroll, false);
         body.setPadding(ui.dp(10), 0, ui.dp(10), ui.dp(12));
         dialog = new AlertDialog.Builder(owner).setView(panel).create();
+        dialog.setOnDismissListener(d -> dismissed.run());
         dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
                 | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         dialog.show();
         load();
+    }
+
+    void close() {
+        receipts.close();
+        if (receiptList != null) receiptList.close();
+        if (historySheet != null) historySheet.dismiss();
+        if (review != null) review.dialog.dismiss();
+        if (detail != null) detail.sheet.dismiss();
+        dialog.dismiss();
     }
 
     private void load() {
@@ -148,7 +167,8 @@ final class PriceDialog {
                 owner.runOnUiThread(() -> {
                     if (!active() || ticket != request) return;
                     reload.setEnabled(true);
-                    status.setText(report == null ? "Не удалось загрузить цены. Нажми «Обновить»."
+                    boolean missing = selected != null && (catalogue == null || catalogue.links.find(selected) == null);
+                    status.setText(report == null || missing ? "Не удалось загрузить цены. Нажми «Обновить»."
                             : "Не удалось обновить цены. Показаны сохранённые данные.");
                 });
             }
@@ -172,12 +192,23 @@ final class PriceDialog {
             Ui.restoreScroll(scroll, offset);
             if (detail != null) detail.render();
             if (review != null && prices != null) review.refresh(prices);
+            if (receiptList != null && prices != null) receiptList.refresh(prices.links);
         });
     }
 
     private void render() {
         scroll.scrollTo(0, 0);
         body.removeAllViews();
+        if (selected != null) {
+            PriceLinks.Selection match = catalogue == null ? null : catalogue.links.find(selected);
+            if (match != null) {
+                product(ui.card(body, ui.surface), match.item(), match.point().price() == null, match.point());
+            } else if (reload.isEnabled()) {
+                ui.label(ui.card(body, ui.surface), "Этой позиции пока нет в ценах. Обнови после обработки чека.",
+                        15, ui.muted, false);
+            }
+            return;
+        }
         String filter = query.getText().toString().trim();
         if (filter.isEmpty()) comparison();
         LinearLayout card = ui.card(body, ui.surface);
@@ -368,7 +399,7 @@ final class PriceDialog {
         PriceReview page = new PriceReview(owner, ui, catalogue, group, all, initial, saving,
                 item -> new PriceEditor(owner, ui, api, executor).show(item, catalogue, () -> {
                     if (active()) load();
-                }), this::visibility);
+                }), this::visibility, this::showReceipts);
         review = page;
         page.dialog.setOnDismissListener(d -> {
             if (review == page) review = null;
@@ -381,6 +412,7 @@ final class PriceDialog {
         if (review != null) review.refresh(catalogue);
         executor.execute(() -> {
             boolean saved = false;
+            OffsetDateTime hiddenAt = null;
             String error = null;
             try {
                 OfflineStore store = new OfflineStore(owner, api);
@@ -389,20 +421,22 @@ final class PriceDialog {
                 JSONObject result = api.request("prices/visibility", body);
                 if (!key.equals(result.getString("key")) || result.getBoolean("hidden") != hidden)
                     throw new FamilyApi.Failure("Изменение не подтверждено");
+                if (hidden) hiddenAt = PriceCatalogue.readHiddenAt(result);
                 saved = true;
-                store.updateVisibility(CATALOGUE, key, hidden);
+                store.updateVisibility(CATALOGUE, key, hidden, hiddenAt);
             } catch (Exception failure) {
                 if (saved) error = "Изменение сохранено. Обнови цены перед работой без сети.";
                 else if (failure instanceof FamilyApi.Failure e && e.status == 409) error = e.getMessage();
                 else error = "Не удалось подтвердить изменение. Проверь сеть и обнови цены.";
             }
             boolean confirmed = saved;
+            OffsetDateTime confirmedAt = hiddenAt;
             String message = error;
             owner.runOnUiThread(() -> {
                 saving.remove(key);
                 if (!active() || !api.active(BankListener.prefs(owner))) return;
                 if (confirmed) {
-                    catalogue.setHidden(key, hidden);
+                    catalogue.setHidden(key, hidden, confirmedAt);
                     int offset = scroll.getScrollY();
                     render();
                     Ui.restoreScroll(scroll, offset);
@@ -552,11 +586,17 @@ final class PriceDialog {
                 }
                 LinearLayout bottom = ui.box(card, true);
                 ui.expand(ui.label(bottom, date(item.last().date()), 13, ui.muted, false));
+                receiptButton(bottom, item);
                 TextView history = ui.label(bottom, "История  ›", 14, ui.accent, true);
                 history.setGravity(Gravity.CENTER_VERTICAL);
                 history.setMinimumHeight(ui.dp(44));
                 history.setFocusable(true);
                 history.setOnClickListener(v -> history(item, pack));
+                card.setFocusable(true);
+                card.setOnClickListener(v -> {
+                    if (catalogue.links.count(item) > 0) showReceipts(item);
+                    else history(item, pack);
+                });
             }
             if (end < items.size()) more(panel, () -> rows(items, end));
         }
@@ -583,12 +623,55 @@ final class PriceDialog {
         }
     }
 
+    private void receiptButton(LinearLayout parent, Item item) {
+        int count = catalogue.links.count(item);
+        if (count == 0) return;
+        TextView button = ui.label(parent, owner.getString(R.string.product_receipts, count), 14, ui.accent, true);
+        button.setPadding(0, 0, ui.dp(16), 0);
+        button.setGravity(Gravity.CENTER_VERTICAL);
+        button.setMinimumHeight(ui.dp(48));
+        button.setFocusable(true);
+        button.setOnClickListener(v -> showReceipts(item));
+    }
+
+    private void showReceipts(Item item) {
+        receiptList = new PriceReceipts(owner, ui, api, executor, receipts, item);
+        receiptList.refresh(catalogue.links);
+    }
+
     private void history(Item item, boolean pack) {
         ScrollView viewport = new ScrollView(owner);
         LinearLayout card = ui.box(viewport, false);
         ui.pad(card, 18, 12);
-        ui.label(card, item.name(), 17, ui.ink, true);
-        ui.label(card, item.description(), 14, ui.muted, false);
+        product(card, item, pack, null);
+        historySheet = new AlertDialog.Builder(owner).setView(viewport).setPositiveButton("Закрыть", null).show();
+    }
+
+    private void product(LinearLayout card, Item item, boolean pack, Point selectedPoint) {
+        LinearLayout header = ui.box(card, true);
+        ui.expand(ui.label(header, item.name(), 17, ui.ink, true));
+        if (selectedPoint != null) {
+            ui.icon(header, R.drawable.ic_pen, "Изменить · " + item.name(),
+                    () -> new PriceEditor(owner, ui, api, executor).show(item, catalogue, this::load));
+        }
+        ui.label(card, item.description(false), 14, ui.muted, false);
+        if (selectedPoint != null && selectedPoint.amount(pack) != null) {
+            ui.gap(card, 10);
+            ui.label(card, "В этом чеке · " + date(selectedPoint.date()), 13, ui.muted, false);
+            ui.label(card, money(selectedPoint.amount(pack).toPlainString()) + "/"
+                    + (pack ? "уп." : item.priceUnit()), 20, ui.accent, true);
+        }
+        if (!item.comparable()) ui.label(card, item.missing(), 14, ui.value, true);
+        LinearLayout actions = ui.box(card, true);
+        receiptButton(actions, item);
+        if (selectedPoint != null && item.comparable()) {
+            TextView compare = ui.label(actions, "Сравнить  ›", 14, ui.accent, true);
+            compare.setGravity(Gravity.CENTER_VERTICAL);
+            compare.setMinimumHeight(ui.dp(48));
+            compare.setFocusable(true);
+            compare.setOnClickListener(v -> open(new Group(item)));
+        }
+        if (item.last().amount(pack) == null) return;
         ui.gap(card, 10);
         ui.label(card, "За " + (pack ? "упаковку" : item.priceUnit()) + " · всё время", 15, ui.ink, true);
         List<Point> points = new ArrayList<>();
@@ -598,7 +681,6 @@ final class PriceDialog {
             card.addView(new PriceChart(owner, ui, points, pack), -1, ui.dp(140));
         }
         historyRows(card, points, pack, points.size() - 1);
-        new AlertDialog.Builder(owner).setView(viewport).setPositiveButton("Закрыть", null).show();
     }
 
     private void historyRows(LinearLayout card, List<Point> points, boolean pack, int start) {
