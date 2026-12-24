@@ -1,0 +1,10 @@
+[Unit]
+Description=Back up the family receipts database
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/receipts
+ExecStart=/opt/receipts/deploy/family/backup.sh
+UMask=0077

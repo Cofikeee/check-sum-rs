@@ -1,7 +1,9 @@
 """Resolve new products from existing categories before contacting GPT."""
+import logging
 from collections import defaultdict
 from difflib import SequenceMatcher
 
+import httpx
 from psycopg.rows import dict_row
 
 from .category import CATEGORY_PAIRS, CategoryResult
@@ -30,7 +32,8 @@ def similar(shop, name, candidates):
     return CategoryResult(c.wide, c.narrow, best[0], "existing_similar")
 
 
-def classify(db, classifier):
+def classify(db, classifier) -> bool:
+    """Persist available results. False schedules another attempt after a provider failure."""
     with db.cursor(row_factory=dict_row) as cur:
         products = cur.execute("""
             SELECT DISTINCT r.merchant_name_source AS shop, i.name_source AS name
@@ -54,13 +57,17 @@ def classify(db, classifier):
         fallbacks = {r["shop_name"].strip().upper() for r in cur.execute(
             "SELECT shop_name FROM meta.fallback_classification")}
         groups = defaultdict(list)
-        for r in cur.execute("SELECT * FROM meta.product_classification ORDER BY updated_at"):
+        for r in cur.execute("""
+            SELECT * FROM meta.product_classification
+            WHERE category_source <> 'openai_invalid_pair' ORDER BY updated_at
+        """):
             key = (r["shop_name"].strip().upper(), _name_without_code(r["name_normalized"]))
             groups[key].append(CategoryResult(r["category_wide"], r["category_narrow"],
                                               r["category_confidence"], r["category_source"]))
     known = {key: rows[-1] for key, rows in groups.items()
              if len({(c.wide, c.narrow) for c in rows}) == 1}
     seen = set(known)
+    available = True
     for product in products:
         shop = _merchant_display(product["shop"]) or ""
         name = _name_without_code(product["name"])
@@ -75,8 +82,15 @@ def classify(db, classifier):
             if key in hints:
                 wide, narrow = hints[key].split("/")
                 category = CategoryResult(wide, narrow, 0.0, "openai_chat")
+            elif available:
+                try:
+                    category = classifier.classify(name, product["shop"])
+                except (httpx.HTTPError, OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError) as exc:
+                    logging.getLogger(__name__).warning("Category lookup failed (%s), will retry", type(exc).__name__)
+                    available = False
+                    continue
             else:
-                category = classifier.classify(name, product["shop"])
+                continue
         if category.source == "unclassified":
             continue
         # Autocommit saves every paid result even if a later product or export fails.
@@ -84,5 +98,11 @@ def classify(db, classifier):
             INSERT INTO meta.product_classification
                 (shop_name, name_normalized, category_wide, category_narrow,
                  category_source, category_confidence, updated_at)
-            VALUES (%s,%s,%s,%s,%s,%s,now()) ON CONFLICT DO NOTHING
+            VALUES (%s,%s,%s,%s,%s,%s,now())
+            ON CONFLICT (shop_name, name_normalized) DO UPDATE SET
+                category_wide = excluded.category_wide, category_narrow = excluded.category_narrow,
+                category_source = excluded.category_source, category_confidence = excluded.category_confidence,
+                updated_at = excluded.updated_at
+            WHERE meta.product_classification.category_source = 'openai_invalid_pair'
         """, (shop, name, category.wide, category.narrow, category.source, category.confidence))
+    return available

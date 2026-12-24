@@ -166,6 +166,7 @@ public final class OfflineSync extends JobService {
             YearMonth target = YearMonth.parse(result.optString("month", action.getString("month")));
             Set<YearMonth> affected = new LinkedHashSet<>();
             affected.add(target);
+            if (result.has("previous_month")) affected.add(YearMonth.parse(result.getString("previous_month")));
             JSONObject previous = action.optJSONObject("original");
             if (previous != null) affected.add(YearMonth.parse(previous.getString("purchased").substring(0, 7)));
             JSONArray rows = action.getJSONObject("body").optJSONArray("purchases");
@@ -177,11 +178,12 @@ public final class OfflineSync extends JobService {
             }
             store.replace(id, null);
             String text = switch (path) {
-                case "purchases/delete" -> result.optBoolean("deleted") ? "Запись удалена" : "Запись уже удалена";
+                case "purchases/delete" -> result.optBoolean("deleted") ? "В корзине на 30 дней" : "Запись уже удалена";
                 case "purchases/edit" -> "Изменения сохранены";
                 case "statement" -> "Добавлено: " + result.optInt("added") + " · Есть чек: "
                         + result.optInt("matched") + " · Повторы: " + result.optInt("duplicates");
-                case "scan" -> result.optBoolean("duplicate") ? "Чек уже есть в истории" : "Чек сохранён";
+                case "scan" -> result.optBoolean("upgraded") ? "Чек из чата обновлён по QR"
+                        : result.optBoolean("duplicate") ? "Чек уже есть в истории" : "Чек сохранён";
                 default -> result.optBoolean("duplicate") ? "Покупка уже есть в истории" : "Покупка сохранена";
             };
             event(store, target, id, text);

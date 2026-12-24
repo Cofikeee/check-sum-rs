@@ -20,6 +20,9 @@ def model(table):
 
 def rebuild(db, *, install=False):
     db.execute("SET LOCAL TIME ZONE 'Europe/Belgrade'")
+    # Avoid repeated regex normalization in nested loops over the product catalogue.
+    db.execute("SET LOCAL enable_nestloop = off")
+    db.execute("SET LOCAL jit = off")
     # DELETE preserves grants and lets concurrent readers finish using the previous snapshot.
     for table in TABLES:
         query = model(table)
@@ -35,12 +38,13 @@ def rebuild(db, *, install=False):
             """)
 
 
-def initialize(dsn, *, api_password=None, backup_password=None):
+def initialize(dsn, *, api_password=None, backup_password=None, worker_password=None):
     with psycopg.connect(dsn) as db:
         db.execute("SELECT pg_advisory_xact_lock(7358104)")
         fresh = db.execute("SELECT to_regclass('stg.receipts')").fetchone()[0] is None
         if fresh:
             db.execute((SQL / "schema.sql").read_text())
+        db.execute((SQL / "card_matches.sql").read_text())
         db.execute((SQL / "edits.sql").read_text())
         if fresh:
             rebuild(db, install=True)
@@ -61,11 +65,27 @@ def initialize(dsn, *, api_password=None, backup_password=None):
         db.execute((SQL / "usage.sql").read_text())
         db.execute((SQL / "price_catalogue.sql").read_text())
         db.execute((SQL / "delete_purchase.sql").read_text())
+        db.execute((SQL / "upgrade_receipt.sql").read_text())
+        for role, password in (("family_api", api_password), ("family_backup", backup_password),
+                               ("family_worker", worker_password)):
+            if password and not db.execute("SELECT 1 FROM pg_roles WHERE rolname=%s", (role,)).fetchone():
+                db.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(
+                    sql.Identifier(role), sql.Literal(password)))
+        if worker_password:
+            db.execute("""
+                GRANT USAGE ON SCHEMA stg, meta, star TO family_worker;
+                GRANT SELECT ON ALL TABLES IN SCHEMA stg, meta, star TO family_worker;
+                GRANT UPDATE (revision) ON stg.sync_state TO family_worker;
+                GRANT UPDATE (processed_at) ON stg.family_entries, stg.purchase_edits TO family_worker;
+                GRANT DELETE ON stg.pending_deletions, meta.purchase_trash TO family_worker;
+                GRANT INSERT ON stg.ai_usage, star.d_product_id_map TO family_worker;
+                GRANT INSERT, UPDATE ON meta.product_classification, meta.price_labels TO family_worker;
+                GRANT INSERT, UPDATE, DELETE ON meta.worker_retry TO family_worker;
+                GRANT USAGE ON SEQUENCE star.d_product_id_seq TO family_worker;
+                GRANT INSERT, DELETE ON star.d_shop, star.d_receipt, star.d_product,
+                    star._receipt_item, star._manual_item, star.f_purchase TO family_worker;
+            """)
         if api_password and backup_password:
-            for role, password in (("family_api", api_password), ("family_backup", backup_password)):
-                if not db.execute("SELECT 1 FROM pg_roles WHERE rolname=%s", (role,)).fetchone():
-                    db.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(
-                        sql.Identifier(role), sql.Literal(password)))
             db.execute("""
                 GRANT USAGE ON SCHEMA stg, star TO family_api;
                 GRANT SELECT ON ALL TABLES IN SCHEMA stg, star TO family_api;
@@ -80,12 +100,21 @@ def initialize(dsn, *, api_password=None, backup_password=None):
                 GRANT SELECT, INSERT, UPDATE ON meta.price_settings TO family_api;
                 GRANT SELECT, INSERT, UPDATE (category_wide, category_narrow, updated_at)
                     ON meta.category_overrides TO family_api;
-                GRANT EXECUTE ON FUNCTION stg.delete_purchase(boolean, bigint) TO family_api;
+                GRANT EXECUTE ON FUNCTION stg.upgrade_receipt(bigint,jsonb) TO family_api;
+                GRANT EXECUTE ON FUNCTION stg.delete_purchase(boolean, bigint), stg.restore_purchase(bigint) TO family_api;
+                GRANT SELECT (id, deleted_at, expires_at, manual, shop, purchase_date, amount, currency)
+                    ON meta.purchase_trash TO family_api;
                 GRANT INSERT ON stg.distinct_purchases, stg.photo_matches TO family_api;
-                GRANT pg_read_all_data TO family_backup;
+            """)
+        if backup_password:
+            db.execute("""
+                REVOKE pg_read_all_data FROM family_backup;
+                GRANT USAGE ON SCHEMA stg, meta, star TO family_backup;
+                GRANT SELECT ON ALL TABLES IN SCHEMA stg, meta, star TO family_backup;
+                GRANT SELECT ON ALL SEQUENCES IN SCHEMA stg, meta, star TO family_backup;
             """)
 
 
 if __name__ == "__main__":
     initialize(os.environ["DATABASE_URL"], api_password=os.environ["API_PASSWORD"],
-               backup_password=os.environ["BACKUP_PASSWORD"])
+               backup_password=os.environ["BACKUP_PASSWORD"], worker_password=os.environ["WORKER_PASSWORD"])

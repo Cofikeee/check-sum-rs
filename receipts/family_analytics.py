@@ -8,7 +8,7 @@ from .packaging import receipt_unit
 LABELS = {
     "BEVERAGES": "Напитки", "CLOTHING": "Одежда", "DIGITAL SERVICES": "Цифровые сервисы",
     "ELECTRONICS": "Электроника", "FOOD": "Продукты", "FOOD SERVICE": "Питание вне дома",
-    "HOME": "Дом", "HOME IMPROVEMENT": "Ремонт", "HOUSEHOLD": "Бытовые товары",
+    "HEALTH": "Здоровье", "HOME": "Дом", "HOME IMPROVEMENT": "Ремонт", "HOUSEHOLD": "Бытовые товары",
     "OFFICE": "Офис", "OTHER": "Прочее", "PERSONAL CARE": "Личная гигиена",
     "SPORTS": "Спорт", "TRANSPORT": "Транспорт", "TRAVEL": "Путешествия",
     "ALCOHOL": "Алкоголь", "APPLIANCES": "Бытовая техника", "BAKERY": "Хлеб и выпечка",
@@ -16,6 +16,7 @@ LABELS = {
     "CLOTHING AND ACCESSORIES": "Одежда и аксессуары", "COFFEE AND TEA": "Кофе и чай",
     "CONDIMENTS": "Приправы и соусы", "DAIRY": "Молочные продукты", "DESSERTS": "Десерты",
     "EGGS": "Яйца", "FISH": "Рыба", "FITNESS EQUIPMENT": "Спортинвентарь",
+    "MEDICINE": "Лекарства", "FEMININE HYGIENE": "Женская гигиена",
     "FUEL": "Топливо", "FLOWERS AND PLANTS": "Цветы и растения", "FOOD DELIVERY": "Доставка еды",
     "FOOTWEAR": "Обувь", "FRUIT": "Фрукты", "FURNITURE": "Мебель",
     "GRAINS AND PASTA": "Крупы и макароны", "HAIR CARE": "Уход за волосами",

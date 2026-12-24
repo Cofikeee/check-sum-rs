@@ -64,7 +64,8 @@ def _known(db, ids):
     return {r["request_id"] for r in db.execute("""
         SELECT request_id FROM family_entries WHERE request_id = ANY(%s)
         UNION ALL SELECT request_id FROM card_aliases WHERE request_id = ANY(%s)
-    """, (ids, ids))}
+        UNION ALL SELECT request_id FROM trashed_card_requests WHERE request_id = ANY(%s)
+    """, (ids, ids, ids))}
 
 
 def _other_channel(db, item):

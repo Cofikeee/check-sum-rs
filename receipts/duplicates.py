@@ -94,8 +94,44 @@ def _rows(db, amounts=None):
     return rows
 
 
+def _bank_pairs(db):
+    # Compare the original currency. Adjacent dates can have different FX rates.
+    rows = db.execute("""
+        SELECT i.id, i.version, true AS manual, i.purchase_date AS day,
+               i.merchant_name_source AS shop, i.cost AS amount, f.request_id,
+               c.source AS channel, c.original_amount, c.original_currency,
+               stg.card_shop_key(i.shop_source) AS merchant, m.receipt_id AS linked
+        FROM card_entries c JOIN effective_input_entries i ON i.id=c.input_id
+        JOIN family_entries f ON f.input_id=i.id
+        LEFT JOIN card_matches m ON m.input_id=i.id
+        WHERE NOT EXISTS (SELECT FROM card_aliases a WHERE a.input_id=i.id)
+        ORDER BY i.purchase_date, i.id
+    """)
+    seen = defaultdict(list)
+    for row in rows:
+        if not row["merchant"]:
+            continue
+        key = row["merchant"], row["original_amount"], row["original_currency"]
+        source = "Уведомление" if row["channel"] == "push" else "Выписка"
+        if row["linked"]:
+            source += " · есть чек"
+        row.update(source=source, items=[], number=None, clock=None)
+        for other in reversed(seen[key]):
+            days = (row["day"] - other["day"]).days
+            if days > 1:
+                break
+            if days == 1 and row["channel"] != other["channel"] and not (row["linked"] and other["linked"]):
+                reason = (f"Совпали магазин и списание {row['original_amount']} {row['original_currency']}. "
+                          "Даты отличаются на день")
+                yield _key(other) + "-" + _key(row), reason, other, row
+        seen[key].append(row)
+
+
 def _pairs(db):
     dismissed = {item["pair"] for item in db.execute("SELECT pair FROM distinct_purchases")}
+    for suggestion in _bank_pairs(db):
+        if suggestion[0] not in dismissed:
+            yield suggestion
     prior = defaultdict(list)
     for row in _rows(db):
         group = prior[row["amount"]]
@@ -158,5 +194,9 @@ def resolve(ledger, decision):
             else:
                 remove = b if decision.keep == "left" else a
                 db.execute("SELECT stg.delete_purchase(%s, %s)", (remove["manual"], remove["id"]))
+                if "channel" in remove:
+                    keep = a if decision.keep == "left" else b
+                    db.execute("""INSERT INTO card_aliases(request_id, input_id, reviewed)
+                                  VALUES (%s, %s, true)""", (remove["request_id"], keep["id"]))
             return {"resolved": True}
         raise HTTPException(409, "Покупки изменились. Обнови список и проверь их заново.")

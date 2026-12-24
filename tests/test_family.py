@@ -179,15 +179,19 @@ def test_refresh_retries_only_unfinished_entries(ledger, verifier, monkeypatch):
         raise RuntimeError("offline")
 
     def succeeded(dsn, config):
+        with ledger._connection() as db:
+            assert db.execute("SELECT revision FROM sync_state").fetchone() == revision
         new = dict(body, request_id=str(uuid4()))
         assert client.post("/v1/manual", json=new, headers=auth()).status_code == 200
 
     monkeypatch.setattr("receipts.worker.sync_star_to_sheets", failed)
-    with pytest.raises(RuntimeError, match="offline"):
-        refresh(ledger.database_url, Classifier(), object())
+    assert refresh(ledger.database_url, Classifier(), object())
+    assert not refresh(ledger.database_url, Classifier(), object())
     with ledger._connection() as db:
         original_id = db.execute("SELECT id FROM star.d_product").fetchone()["id"]
-        assert db.execute("SELECT processed_at FROM family_entries").fetchone()["processed_at"] is None
+        assert db.execute("SELECT processed_at FROM family_entries").fetchone()["processed_at"] is not None
+        revision = db.execute("SELECT revision FROM sync_state").fetchone()
+        db.execute("UPDATE meta.worker_retry SET retry_at=now() WHERE job='sheets'")
     monkeypatch.setattr("receipts.worker.sync_star_to_sheets", succeeded)
     assert refresh(ledger.database_url, Classifier(), object())
     assert refresh(ledger.database_url, Classifier())
@@ -276,9 +280,12 @@ def test_scan_without_invoice_number_and_retry_after_classifier_failure(ledger):
         def classify(self, name, shop):
             raise RuntimeError("offline")
 
-    with pytest.raises(RuntimeError, match="offline"):
-        refresh(ledger.database_url, Unavailable())
+    assert refresh(ledger.database_url, Unavailable())
+    assert not refresh(ledger.database_url, Unavailable())
     with ledger._connection() as db:
+        assert db.execute("SELECT category_source FROM star.f_purchase").fetchone()["category_source"] == "unclassified"
+        assert not db.execute("SELECT 1 FROM family_entries WHERE processed_at IS NULL").fetchone()
+        db.execute("UPDATE meta.worker_retry SET retry_at=now() WHERE job='categories'")
         db.execute("""
             INSERT INTO meta.category_overrides VALUES ('LOPTA UCL','SPORTS','FITNESS EQUIPMENT',now())
         """)
@@ -428,8 +435,8 @@ def test_category_cost_retries_and_month_boundary(ledger, monkeypatch):
     def complete(url, **kwargs):
         body = {"id": "cat-" + str(len(attempts)), "model": "gpt-4.1-mini",
                 "usage": {"input_tokens": 1000, "output_tokens": 30},
-                "output_text": '{"wide":"FOOD","narrow":"WATER"}' if not attempts
-                else '{"wide":"BEVERAGES","narrow":"WATER"}'}
+                "output_text": '{"category":"FOOD/WATER"}' if not attempts
+                else '{"category":"BEVERAGES/WATER"}'}
         attempts.append(body)
         return httpx.Response(200, request=httpx.Request("POST", url), json=body)
     monkeypatch.setattr(httpx, "post", complete)

@@ -20,72 +20,6 @@ class CategoryClassifier(Protocol):
     def classify(self, product_name: str, merchant_name: str | None = None) -> CategoryResult: ...
 
 
-WIDE_CATEGORY_LABELS = (
-    "BEVERAGES",
-    "CLOTHING",
-    "DIGITAL SERVICES",
-    "ELECTRONICS",
-    "FOOD",
-    "FOOD SERVICE",
-    "HOME",
-    "HOME IMPROVEMENT",
-    "HOUSEHOLD",
-    "OFFICE",
-    "OTHER",
-    "PERSONAL CARE",
-    "SPORTS",
-    "TRANSPORT",
-    "TRAVEL",
-)
-
-NARROW_CATEGORY_LABELS = (
-    "ALCOHOL",
-    "APPLIANCES",
-    "BAKERY",
-    "BATHROOM ACCESSORIES",
-    "CLEANING",
-    "CLOTHING AND ACCESSORIES",
-    "COFFEE AND TEA",
-    "CONDIMENTS",
-    "DAIRY",
-    "DESSERTS",
-    "EGGS",
-    "FISH",
-    "FITNESS EQUIPMENT",
-    "FUEL",
-    "FLOWERS AND PLANTS",
-    "FOOD DELIVERY",
-    "FOOTWEAR",
-    "FRUIT",
-    "FURNITURE",
-    "GRAINS AND PASTA",
-    "HAIR CARE",
-    "HOME ACCESSORIES",
-    "HOME TEXTILES",
-    "KITCHENWARE",
-    "LAUNDRY",
-    "LEGUMES",
-    "MEAT",
-    "NUTS AND SEEDS",
-    "ORAL CARE",
-    "OTHER",
-    "PANTRY",
-    "PAPER GOODS",
-    "PREPARED FOOD",
-    "PUBLIC TRANSPORT",
-    "RIDE HAILING",
-    "SHAVING",
-    "SKIN AND BODY CARE",
-    "SOFT DRINKS",
-    "STATIONERY",
-    "SUBSCRIPTION",
-    "SWEETS AND SNACKS",
-    "TOOLS AND SUPPLIES",
-    "TRAVEL SERVICES",
-    "VEGETABLES",
-    "WATER",
-)
-
 _NARROW_CATEGORY_PARENTS = {
     "ALCOHOL": {"BEVERAGES"},
     "APPLIANCES": {"ELECTRONICS", "HOME"},
@@ -98,6 +32,7 @@ _NARROW_CATEGORY_PARENTS = {
     "DAIRY": {"FOOD"},
     "DESSERTS": {"FOOD"},
     "EGGS": {"FOOD"},
+    "FEMININE HYGIENE": {"PERSONAL CARE"},
     "FISH": {"FOOD"},
     "FITNESS EQUIPMENT": {"SPORTS"},
     "FUEL": {"TRANSPORT"},
@@ -114,6 +49,7 @@ _NARROW_CATEGORY_PARENTS = {
     "LAUNDRY": {"HOUSEHOLD"},
     "LEGUMES": {"FOOD"},
     "MEAT": {"FOOD"},
+    "MEDICINE": {"HEALTH"},
     "NUTS AND SEEDS": {"FOOD"},
     "ORAL CARE": {"PERSONAL CARE"},
     "OTHER": {"OTHER"},
@@ -139,10 +75,6 @@ CATEGORY_PAIRS = tuple(f"{wide}/{narrow}" for narrow, parents in _NARROW_CATEGOR
                        for wide in sorted(parents))
 
 
-def category_pair_is_valid(wide: str, narrow: str) -> bool:
-    return wide in _NARROW_CATEGORY_PARENTS.get(narrow, set())
-
-
 class OpenAICategoryClassifier:
     """Optional AI classifier; database matches and shop fallbacks run first."""
 
@@ -155,21 +87,12 @@ class OpenAICategoryClassifier:
         import httpx
 
         prompt = (
-            "Classify this Serbian receipt product or service using the exact uppercase labels. "
-            f"Wide labels: {', '.join(WIDE_CATEGORY_LABELS)}. "
-            f"Narrow labels: {', '.join(NARROW_CATEGORY_LABELS)}. "
-            "The narrow category must belong to its wide category. Valid pairs: "
-            + "; ".join(
-                f"{wide} > {narrow}"
-                for narrow, wides in _NARROW_CATEGORY_PARENTS.items()
-                for wide in sorted(wides)
-            )
-            + ". "
-            "Choose the best-fitting pair; if uncertain or no label fits, use OTHER for both. "
+            "Classify this Serbian receipt product or service using one allowed category pair. "
+            "If uncertain or no label fits, use OTHER/OTHER. "
             "Classify the purchase, not its producer or merchant.\n"
             f"Merchant: {merchant_name or 'unknown'}\nProduct: {product_name}"
         )
-        for attempt in range(2):
+        for _ in range(2):
             response = httpx.post(
                 "https://api.openai.com/v1/responses",
                 headers={"Authorization": f"Bearer {self.api_key}"},
@@ -185,11 +108,10 @@ class OpenAICategoryClassifier:
                             "schema": {
                                 "type": "object",
                                 "properties": {
-                                    "wide": {"type": "string", "enum": WIDE_CATEGORY_LABELS},
-                                    "narrow": {"type": "string", "enum": NARROW_CATEGORY_LABELS},
+                                    "category": {"type": "string", "enum": CATEGORY_PAIRS},
                                     "confidence": {"type": "number"},
                                 },
-                                "required": ["wide", "narrow", "confidence"],
+                                "required": ["category", "confidence"],
                                 "additionalProperties": False,
                             },
                         }
@@ -216,19 +138,13 @@ class OpenAICategoryClassifier:
             if not isinstance(data, dict):
                 raise ValueError("OpenAI category response must be a JSON object")
 
-            wide = " ".join(str(data.get("wide", "OTHER")).replace("_", " ").upper().split())
-            narrow = " ".join(str(data.get("narrow", "OTHER")).replace("_", " ").upper().split())
-            if wide not in WIDE_CATEGORY_LABELS or narrow not in NARROW_CATEGORY_LABELS:
-                raise ValueError("OpenAI category response used a label outside the taxonomy")
-            if category_pair_is_valid(wide, narrow):
+            pair = data.get("category")
+            if pair in CATEGORY_PAIRS:
+                wide, narrow = pair.split("/")
                 confidence = max(0.0, min(1.0, float(data.get("confidence", 0.0))))
                 return CategoryResult(wide, narrow, confidence, "openai")
-            if attempt == 0:
-                prompt += (
-                    f"\nYour previous pair {wide} > {narrow} is invalid. "
-                    "Return a valid wide/narrow pair from the taxonomy."
-                )
-        return CategoryResult("OTHER", "OTHER", 0.0, "openai_invalid_pair")
+            prompt += "\nReturn one valid category pair from the supplied list."
+        raise ValueError("Invalid category pair")
 
 
 class CachingCategoryClassifier:

@@ -33,6 +33,7 @@ services:
       DATABASE_URL: postgresql://receipts:${POSTGRES_PASSWORD}@postgres/receipts
       API_PASSWORD: ${API_PASSWORD:?set API_PASSWORD}
       BACKUP_PASSWORD: ${BACKUP_PASSWORD:?set BACKUP_PASSWORD}
+      WORKER_PASSWORD: ${WORKER_PASSWORD:?set WORKER_PASSWORD}
 
   api:
     <<: *app
@@ -55,7 +56,7 @@ services:
     volumes:
       - ./secrets/sheets:/run/secrets:ro
     environment:
-      DATABASE_URL: postgresql://receipts:${POSTGRES_PASSWORD}@postgres/receipts
+      DATABASE_URL: postgresql://family_worker:${WORKER_PASSWORD}@postgres/receipts
       CATEGORY_OPENAI_MODEL: ${CATEGORY_OPENAI_MODEL:-gpt-4.1-mini}
       CATEGORY_OPENAI_API_KEY: ${CATEGORY_OPENAI_API_KEY:-}
       GOOGLE_SHEETS_SPREADSHEET_ID: ${GOOGLE_SHEETS_SPREADSHEET_ID:-}

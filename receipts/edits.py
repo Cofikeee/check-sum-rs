@@ -14,7 +14,7 @@ from .chat_purchase import BELGRADE, CENT, Name
 from .normalize import _name_without_code
 
 Id = Annotated[int, Field(strict=True, gt=0, le=2**63 - 1)]
-Money = Annotated[Decimal, Field(ge=0, max_digits=14, decimal_places=2),
+Money = Annotated[Decimal, Field(max_digits=14, decimal_places=2),
                   AfterValidator(lambda amount: amount.quantize(CENT))]
 
 
@@ -56,10 +56,12 @@ class EditPurchase(BaseModel):
         if len({item.id for item in self.items}) != len(self.items):
             raise ValueError("Позиция указана дважды")
         if self.manual:
+            if self.amount is not None and self.amount < 0:
+                raise ValueError("Проверь сумму покупки")
             for item in self.items:
                 if item.id != self.id:
                     raise ValueError("Позиция не относится к покупке")
-                if item.amount == 0 or (self.amount is not None and item.amount not in (None, self.amount)):
+                if (item.amount is not None and item.amount <= 0) or (self.amount is not None and item.amount not in (None, self.amount)):
                     raise ValueError("Проверь сумму единственной позиции")
         return self
 
@@ -95,6 +97,9 @@ def _apply_items(db, body, row):
         """, (body.id, [item.id for item in body.items]))}
         amount = row["gross_total"]
 
+    refund = not body.manual and row["gross_total"] is not None and row["gross_total"] < 0
+    if body.amount is not None and (body.amount < 0) != refund:
+        raise HTTPException(422, "Проверь знак суммы покупки")
     items = row["item_edits"] or {}
     rules = {}
     for change in body.items:
@@ -108,6 +113,8 @@ def _apply_items(db, body, row):
             if body.manual:
                 amount = change.amount
             else:
+                if change.amount and (change.amount < 0) != refund:
+                    raise HTTPException(422, "Проверь знак суммы позиции")
                 # Carry forward any existing adjustment between the receipt and its lines.
                 amount = (amount or 0) + change.amount - (line["line_total"] or 0)
                 item["amount"] = str(change.amount)
@@ -120,7 +127,7 @@ def _apply_items(db, body, row):
                     rules[key] = item["category"].split("/")
     if body.amount is not None:
         amount = body.amount
-    if any(i.amount is not None for i in body.items) and not 0 < amount < 10**12:
+    if any(i.amount is not None for i in body.items) and not 0 < (-amount if refund else amount) < 10**12:
         raise HTTPException(422, "Проверь итог покупки")
     if rules:
         with db.cursor() as cursor:

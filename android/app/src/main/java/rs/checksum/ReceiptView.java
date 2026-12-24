@@ -134,7 +134,7 @@ final class ReceiptView {
             }
         }
         String member = text(row, "member", "");
-        return time + (member.isEmpty() ? "" : "  ·  " + member)
+        return (row.optBoolean("refund") ? "Возврат · " : "") + time + (member.isEmpty() ? "" : "  ·  " + member)
                 + (row.optBoolean("bank") ? "  ·  по карте" : row.optBoolean("manual") ? "  ·  вручную" : "");
     }
 
@@ -218,7 +218,7 @@ final class ReceiptView {
         JSONObject target = receipt;
         String title = target.optBoolean("manual") ? "Удалить покупку?" : "Удалить чек?";
         String message = name(target, "shop", "Покупка", false) + " · " + money(target.optString("amount"))
-                + "\n" + caption(target) + "\n\nЗапись исчезнет из общей истории и статистики семьи.";
+                + "\n" + caption(target) + "\n\nПокупка исчезнет у всей семьи. Её можно вернуть из корзины в течение 30 дней.";
         if (target.optBoolean("linked_card")) message += " Отдельное списание по карте сохранится.";
         AlertDialog confirmation = new AlertDialog.Builder(owner)
                 .setTitle(title).setMessage(message)

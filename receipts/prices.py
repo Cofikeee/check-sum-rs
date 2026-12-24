@@ -252,7 +252,7 @@ def published_rows(db):
     return db.execute("""
         SELECT f.purchase_date, f.shop_name, f.name_normalized, f.quantity, f.unit,
                f.line_total, f.category_wide, f.category_narrow,
-               CASE WHEN f.source_type = 'receipt' THEN true
+               CASE WHEN f.source_type = 'receipt' THEN receipt.total >= 0
                     WHEN f.source_type <> 'manual' THEN false
                     WHEN c.input_id IS NULL THEN true
                     ELSE NOT i.edit_pending AND upper(trim(i.name_edit)) NOT IN
@@ -261,6 +261,7 @@ def published_rows(db):
                f.source_type, f.id, f.receipt_id, f.name_source, f.unit_price,
                raw.unit AS receipt_unit, raw.name_source AS receipt_name
         FROM star.f_purchase f
+        LEFT JOIN star.d_receipt receipt ON f.receipt_id = receipt.id
         LEFT JOIN stg.receipt_items raw ON f.source_type = 'receipt' AND raw.id = f.id
         LEFT JOIN stg.card_entries c ON f.source_type = 'manual' AND f.id = c.input_id
         LEFT JOIN stg.effective_input_entries i ON f.source_type = 'manual' AND f.id = i.id

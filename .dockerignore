@@ -9,3 +9,5 @@ data
 android
 secrets/
 android-updates/
+
+backups/

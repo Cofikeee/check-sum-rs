@@ -645,7 +645,7 @@ public final class MainActivity extends ComponentActivity {
         if (busy) return;
         new AlertDialog.Builder(this).setTitle(member)
                 .setItems(new String[]{"Тема", "Очередь отправки", "Проверить дубли", "Уведомления банка",
-                        "Расходы GPT", "Сохранить копию базы", "Обновление приложения", "Подключение и выход"},
+                        "Расходы GPT", "Сохранить копию базы", "Обновление приложения", "Корзина", "Подключение и выход"},
                         (d, i) -> {
                             if (i == 0) chooseTheme();
                             else if (i == 1) showQueue();
@@ -654,6 +654,7 @@ public final class MainActivity extends ComponentActivity {
                             else if (i == 4) new UsageDialog(this, ui, api, executor).show();
                             else if (i == 5) backup();
                             else if (i == 6) new AppUpdate(this, ui, api, executor).check();
+                            else if (i == 7) new TrashDialog(this, ui, api, executor, () -> synchronize(true)).show();
                             else new AlertDialog.Builder(this).setTitle("Подключение")
                                     .setMessage(api.server + "\n\nПри выходе с телефона удалятся сохранённая история, "
                                             + "черновик чата и все неотправленные изменения."

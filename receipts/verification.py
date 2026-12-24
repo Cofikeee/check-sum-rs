@@ -20,6 +20,10 @@ class VerificationError(RuntimeError):
     """The QR payload or the remote verification response is unusable."""
 
 
+class VerificationUnavailable(VerificationError):
+    """The verification service may recover without changing the QR code."""
+
+
 @dataclass(frozen=True)
 class VerificationDocument:
     url: str | None
@@ -73,6 +77,8 @@ class ReceiptVerificationClient:
                         if response.is_redirect and response.headers.get("location"):
                             current = self._validate_url(urljoin(current, response.headers["location"]))
                             continue
+                        if response.status_code in (408, 425, 429) or response.status_code >= 500:
+                            raise VerificationUnavailable(f"Verification service returned HTTP {response.status_code}")
                         if not response.is_success:
                             raise VerificationError(f"Verification service returned HTTP {response.status_code}")
                         buffer = bytearray()
@@ -84,8 +90,10 @@ class ReceiptVerificationClient:
                 else:
                     raise VerificationError("Too many redirects")
                 assert response is not None
-        except Exception as error:
-            raise VerificationError(f"Verification URL could not be fetched: {error}") from error
+        except httpx.TransportError as error:
+            raise VerificationUnavailable("Verification service unavailable") from error
+        except (httpx.HTTPError, httpx.InvalidURL, ValueError) as error:
+            raise VerificationError("Verification URL could not be fetched") from error
 
         content_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
         try:
@@ -117,7 +125,7 @@ class ReceiptVerificationClient:
         try:
             addresses = {item[4][0] for item in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)}
         except OSError as error:
-            raise VerificationError(f"QR host cannot be resolved: {host}") from error
+            raise VerificationUnavailable(f"QR host cannot be resolved: {host}") from error
         for address in addresses:
             ip = ipaddress.ip_address(address)
             if not ip.is_global:
@@ -192,6 +200,8 @@ class VerificationParser:
             gross_total=self._decimal(gross),
             tax_total=self._decimal(tax),
             payment_method=self._payment(payment),
+            receipt_type=self._text(self._first(top, "invoicetype", "receipttype", "врста рачуна")),
+            transaction_type=self._text(self._first(top, "transactiontype", "тип трансакције")),
             fiscal_receipt_number=self._text(invoice_number),
             items=items,
             raw_text=raw[:1_000_000],
@@ -226,6 +236,8 @@ class VerificationParser:
             gross_total=self._decimal(self._first_text(values, "за уплату", "укупан износ", "total amount", "total")),
             tax_total=self._decimal(self._first_text(values, "порез укупно", "укупан износ пореза", "tax total")),
             payment_method=self._payment(self._first_text(values, "начин плаћања", "payment method", "плаћање")),
+            receipt_type=self._first_text(values, "врста рачуна", "vrsta računa", "invoice type"),
+            transaction_type=self._first_text(values, "тип трансакције", "tip transakcije", "transaction type"),
             fiscal_receipt_number=self._first_text(values, "број рачуна", "пфр број рачуна", "invoice number"),
             merchant_tax_id=self._first_text(values, "пиб", "pib"),
             items=items,
@@ -404,6 +416,8 @@ class VerificationParser:
         if not text:
             return None
         lowered = text.lower()
+        if any(marker in lowered for marker in ("безготов", "bezgotov", "cashless", "non-cash")):
+            return "cashless"
         for marker, result in (
             ("готов", "cash"), ("cash", "cash"), ("карти", "card"), ("card", "card"),
             ("пренос", "bank_transfer"), ("wire", "bank_transfer"), ("чек", "check"),

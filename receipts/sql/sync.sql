@@ -1,5 +1,5 @@
--- One household, one opaque generation token. Change it in the transaction
--- publishing the data, including the second change when star becomes current.
+-- Source changes notify immediately. The worker signals a committed snapshot
+-- separately so it never contends for this row under REPEATABLE READ.
 CREATE TABLE IF NOT EXISTS stg.sync_state (
     singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
     revision uuid NOT NULL DEFAULT gen_random_uuid()
@@ -30,9 +30,14 @@ CREATE OR REPLACE TRIGGER household_receipts AFTER DELETE ON stg.receipts
     FOR EACH STATEMENT EXECUTE FUNCTION stg.notify_household();
 CREATE OR REPLACE TRIGGER household_manual AFTER DELETE ON stg.input_entries
     FOR EACH STATEMENT EXECUTE FUNCTION stg.notify_household();
-CREATE OR REPLACE TRIGGER household_edits AFTER INSERT OR UPDATE OF processed_at ON stg.purchase_edits
+CREATE OR REPLACE TRIGGER household_edits AFTER INSERT ON stg.purchase_edits
     FOR EACH STATEMENT EXECUTE FUNCTION stg.notify_household();
 CREATE OR REPLACE TRIGGER household_reviews AFTER INSERT ON stg.distinct_purchases
     FOR EACH STATEMENT EXECUTE FUNCTION stg.notify_household();
-CREATE OR REPLACE TRIGGER household_star AFTER INSERT ON star.f_purchase
-    FOR EACH STATEMENT EXECUTE FUNCTION stg.notify_household();
+DROP TRIGGER IF EXISTS household_star ON star.f_purchase;
+
+-- Keep external retries independent of the household revision and purchase queue.
+CREATE TABLE IF NOT EXISTS meta.worker_retry (
+    job text PRIMARY KEY,
+    retry_at timestamptz NOT NULL DEFAULT now()
+);

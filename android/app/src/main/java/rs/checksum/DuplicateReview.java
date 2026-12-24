@@ -80,7 +80,7 @@ final class DuplicateReview {
                 } else if (data.length() == 0) {
                     ui.label(panel, "Похожих покупок нет", 17, ui.ink, true);
                 } else {
-                    ui.label(panel, "На проверке · " + data.length() + " пар. Обе записи пока входят в расходы.",
+                    ui.label(panel, "На проверке · " + data.length() + " пар. Выбери, какие записи оставить.",
                             14, ui.muted, false);
                     for (int i = 0; i < data.length(); i++) pair(data.optJSONObject(i));
                 }
@@ -119,7 +119,7 @@ final class DuplicateReview {
         ui.brandButton(box, "Оставить эту покупку", true, () ->
                 new AlertDialog.Builder(owner).setTitle("Удалить вторую запись?")
                         .setMessage("Останется\n" + summary(item) + "\n\nИз общей истории удалится\n"
-                                + summary(pair.optJSONObject(remove)))
+                                + summary(pair.optJSONObject(remove)) + "\n\nДубль можно вернуть из корзины в течение 30 дней.")
                         .setNegativeButton("Отмена", null)
                         .setPositiveButton("Удалить дубль", (d, i) -> decide(pair, keep)).show());
     }

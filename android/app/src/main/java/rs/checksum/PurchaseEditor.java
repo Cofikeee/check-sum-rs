@@ -40,7 +40,7 @@ final class PurchaseEditor {
     private EditText total;
     private TextView balance;
     private BigDecimal initialTotal;
-    private boolean manual;
+    private boolean manual, refund;
     private JSONArray categories;
     private AlertDialog dialog;
 
@@ -53,6 +53,7 @@ final class PurchaseEditor {
 
     void show(JSONObject row, Consumer<JSONObject> save) {
         manual = row.optBoolean("manual");
+        refund = row.optBoolean("refund");
         date = LocalDate.parse(row.optString("purchased").substring(0, 10));
         initialTotal = money(row);
         ScrollView scroll = new ScrollView(owner);
@@ -62,7 +63,7 @@ final class PurchaseEditor {
         EditText shop = field(form, "Магазин", initialShop, InputType.TYPE_CLASS_TEXT);
         ui.gap(form, 8);
         LinearLayout period = ui.box(form, true);
-        ui.expand(ui.label(period, "Дата покупки", 15, ui.muted, false));
+        ui.expand(ui.label(period, refund ? "Дата возврата" : "Дата покупки", 15, ui.muted, false));
         Button day = ui.button(period, date.format(FORMAT), false, () -> {});
         day.setOnClickListener(v -> {
             DatePickerDialog pick = new DatePickerDialog(owner, (p,y,m,d) -> {
@@ -80,13 +81,13 @@ final class PurchaseEditor {
             lines.add(new Line(form, items.optJSONObject(i), i + 1));
         if (!manual) {
             ui.gap(form, 12);
-            total = field(form, "Итого в RSD", "", DECIMAL);
+            total = field(form, refund ? "Сумма возврата в RSD без минуса" : "Итого в RSD", "", DECIMAL);
             total.setOnFocusChangeListener((v, focused) -> recalculate());
             watch(total);
             balance = ui.label(form, "", 14, ui.muted, false);
             recalculate();
         }
-        dialog = new AlertDialog.Builder(owner).setTitle("Изменить покупку").setView(scroll)
+        dialog = new AlertDialog.Builder(owner).setTitle(refund ? "Изменить возврат" : "Изменить покупку").setView(scroll)
                 .setPositiveButton("Сохранить", null).setNegativeButton("Отмена", null).show();
         Button confirm = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
         confirm.setTextColor(ui.value);
@@ -104,7 +105,7 @@ final class PurchaseEditor {
                 if (changes.length() > 0) patch.put("items", changes);
                 if (total != null) {
                     BigDecimal amount = valueOrComputed();
-                    if (amount.signum() <= 0) throw new IllegalArgumentException("Проверь итог");
+                    if (refund ? amount.signum() >= 0 : amount.signum() <= 0) throw new IllegalArgumentException("Проверь итог");
                     if (amount.compareTo(computed()) != 0) patch.put("amount", amount.toPlainString());
                 }
                 if (patch.length() == 0) { dialog.dismiss(); return; }
@@ -179,13 +180,13 @@ final class PurchaseEditor {
     }
 
     private BigDecimal valueOrComputed() {
-        return total.length() == 0 ? computed() : parse(total);
+        return total.length() == 0 ? computed() : refund ? parse(total).negate() : parse(total);
     }
 
     private void recalculate() {
         if (balance == null) return;
         try {
-            total.setHint(computed().toPlainString());
+            total.setHint(computed().abs().toPlainString());
             BigDecimal diff = valueOrComputed();
             for (Line line : lines) diff = diff.subtract(line.amount());
             balance.setText(diff.signum() == 0 ? "Итог совпадает с суммой позиций"
@@ -210,7 +211,7 @@ final class PurchaseEditor {
             name = field(line, manual ? "Товар или услуга" : "Товар " + number,
                     item.optString("name"), InputType.TYPE_CLASS_TEXT);
             amount = field(line, manual ? "Сумма в RSD" : "За всё количество в RSD",
-                    initial.toPlainString(), DECIMAL);
+                    (refund ? initial.abs() : initial).toPlainString(), DECIMAL);
             watch(amount);
             ui.label(line, "Категория", 13, ui.muted, false);
             category = ui.label(line, item.isNull("category_narrow") ? "Выбрать категорию"
@@ -247,7 +248,7 @@ final class PurchaseEditor {
 
         BigDecimal amount() {
             if (amount.getText().toString().equals(initial.toPlainString())) return initial;
-            return parse(amount);
+            return refund && initial.signum() <= 0 ? parse(amount).negate() : parse(amount);
         }
 
         JSONObject patch() throws JSONException {

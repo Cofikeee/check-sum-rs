@@ -95,8 +95,10 @@ def test_last_deletion_exports_empty_history_and_retries(ledger, monkeypatch):
         raise RuntimeError("offline")
 
     monkeypatch.setattr("receipts.worker.sync_star_to_sheets", fail_export)
-    with pytest.raises(RuntimeError, match="offline"):
-        refresh(dsn, classifier, object())
+    assert refresh(dsn, classifier, object())
+    with ledger._connection() as db:
+        assert not db.execute("SELECT 1 FROM pending_deletions").fetchone()
+        db.execute("UPDATE meta.worker_retry SET retry_at=now() WHERE job='sheets'")
     assert not ledger.suggestions()
 
     def export_while_deleting(dsn, config):

@@ -16,3 +16,5 @@ android/.idea/
 *.egg-info/
 /AGENTS.md
 android-updates/
+
+/backups/

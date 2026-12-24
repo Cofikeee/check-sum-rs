@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from datetime import date, time
 from zoneinfo import ZoneInfo
 from decimal import Decimal
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import json
 from uuid import UUID
 
@@ -16,6 +16,8 @@ from psycopg.rows import dict_row
 from .family_analytics import enrich_history
 from .input_parser import InputDraft
 from .models import ParsedReceipt
+from .taxcore import is_refund
+from .upgrade import prepare_upgrade, finish_upgrade
 
 
 class FamilyLedger:
@@ -85,6 +87,16 @@ class FamilyLedger:
 
     def scan(self, receipt: ParsedReceipt, member: str) -> dict:
         assert receipt.qr_url
+        if is_refund(receipt.transaction_type):
+            # Fiscal providers use both positive and already signed return lines.
+            # Reverse the basket together so a printed discount keeps its relative sign.
+            subtotal = sum(i.line_total or 0 for i in receipt.items)
+            sign = -1 if subtotal > 0 or (not subtotal and receipt.gross_total > 0) else 1
+            items = [replace(i, line_total=i.line_total * sign if i.line_total is not None else None,
+                             unit_price=-abs(i.unit_price) if i.unit_price is not None else None)
+                     for i in receipt.items]
+            receipt = replace(receipt, gross_total=-abs(receipt.gross_total), items=items,
+                              tax_total=-abs(receipt.tax_total) if receipt.tax_total is not None else None)
         return self.save_receipt(receipt, member)
 
     def save_receipt(self, receipt: ParsedReceipt, member: str, request_id: UUID | None = None) -> dict:
@@ -100,31 +112,38 @@ class FamilyLedger:
                 existing = self._lookup(db, url, receipt.fiscal_receipt_number)
             if not existing:
                 existing = self._chat_match(db, receipt, request_id is not None)
-            if existing:
+            upgrade = (prepare_upgrade(db, existing["id"], receipt)
+                       if existing and url and receipt.fiscal_receipt_number else None)
+            if existing and not upgrade:
                 if request_id and request_id.version == 5:
                     db.execute("""INSERT INTO photo_matches(photo_id, receipt_id) VALUES (%s, %s)
                                   ON CONFLICT DO NOTHING""", (request_id, existing["id"]))
                 return dict(existing, duplicate=True)
-            row = db.execute("""
-                INSERT INTO receipts (
-                    fiscal_receipt_number, qr_url, merchant_name_source, merchant_tax_id,
-                    merchant_location_name, merchant_administrative_unit, merchant_city,
-                    merchant_address, merchant_cashier, buyer, receipt_datetime, currency,
-                    gross_total, tax_total, payment_method, fiscal_esir, receipt_type,
-                    transaction_type, payment_details, tax_details, raw_text, source_payload,
-                    first_seen_at, last_seen_at
-                ) VALUES (
-                    %(fiscal_receipt_number)s, %(qr_url)s, %(merchant_name_source)s, %(merchant_tax_id)s,
-                    %(merchant_location_name)s, %(merchant_administrative_unit)s, %(merchant_city)s,
-                    %(merchant_address)s, %(merchant_cashier)s, %(buyer)s, %(receipt_datetime)s, %(currency)s,
-                    %(gross_total)s, %(tax_total)s, %(payment_method)s, %(fiscal_esir)s, %(receipt_type)s,
-                    %(transaction_type)s, %(payment_details)s, %(tax_details)s, %(raw_text)s, %(payload)s,
-                    now(), now()
-                ) RETURNING id, to_char(receipt_datetime::timestamptz, 'YYYY-MM') AS month
-            """, dict(vars(receipt), receipt_datetime=receipt.receipt_datetime.isoformat(),
-                      payment_details=json.dumps(receipt.payment_details, ensure_ascii=False),
-                      tax_details=json.dumps(receipt.tax_details, ensure_ascii=False),
-                      payload=json.dumps(asdict(receipt), ensure_ascii=False, default=str))).fetchone()
+            if upgrade:
+                row = existing
+                db.execute("SELECT stg.upgrade_receipt(%s, %s::jsonb)",
+                           (row["id"], json.dumps(asdict(receipt), ensure_ascii=False, default=str)))
+            else:
+                row = db.execute("""
+                    INSERT INTO receipts (
+                        fiscal_receipt_number, qr_url, merchant_name_source, merchant_tax_id,
+                        merchant_location_name, merchant_administrative_unit, merchant_city,
+                        merchant_address, merchant_cashier, buyer, receipt_datetime, currency,
+                        gross_total, tax_total, payment_method, fiscal_esir, receipt_type,
+                        transaction_type, payment_details, tax_details, raw_text, source_payload,
+                        first_seen_at, last_seen_at
+                    ) VALUES (
+                        %(fiscal_receipt_number)s, %(qr_url)s, %(merchant_name_source)s, %(merchant_tax_id)s,
+                        %(merchant_location_name)s, %(merchant_administrative_unit)s, %(merchant_city)s,
+                        %(merchant_address)s, %(merchant_cashier)s, %(buyer)s, %(receipt_datetime)s, %(currency)s,
+                        %(gross_total)s, %(tax_total)s, %(payment_method)s, %(fiscal_esir)s, %(receipt_type)s,
+                        %(transaction_type)s, %(payment_details)s, %(tax_details)s, %(raw_text)s, %(payload)s,
+                        now(), now()
+                    ) RETURNING id, to_char(receipt_datetime::timestamptz, 'YYYY-MM') AS month
+                """, dict(vars(receipt), receipt_datetime=receipt.receipt_datetime.isoformat(),
+                          payment_details=json.dumps(receipt.payment_details, ensure_ascii=False),
+                          tax_details=json.dumps(receipt.tax_details, ensure_ascii=False),
+                          payload=json.dumps(asdict(receipt), ensure_ascii=False, default=str))).fetchone()
             with db.cursor() as cursor:
                 cursor.executemany("""
                     INSERT INTO receipt_items (receipt_id, position, name_source, quantity, unit,
@@ -133,6 +152,10 @@ class FamilyLedger:
                 """, [(row["id"], i.position, i.name_source, i.quantity, i.unit, i.unit_price,
                        i.line_total, i.producer_source, i.tax_symbol, i.tax_name,
                        json.dumps(vars(i), default=str, ensure_ascii=False)) for i in receipt.items])
+            if upgrade:
+                ids = {r["position"]: r["id"] for r in db.execute(
+                    "SELECT id, position FROM receipt_items WHERE receipt_id=%s", (row["id"],))}
+                return finish_upgrade(db, member, upgrade, ids)
             db.execute("INSERT INTO family_entries(member, receipt_id, request_id) VALUES (%s, %s, %s)",
                        (member, row["id"], request_id))
             return dict(row, duplicate=False)
@@ -189,7 +212,7 @@ class FamilyLedger:
             db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             rows = db.execute("""
                 SELECT r.id, r.version, r.edit_pending, f.request_id::text, r.shop_source, r.shop_edit,
-                       member, payment_method AS payment,
+                       member, payment_method AS payment, r.gross_total < 0 AS refund,
                        fiscal_receipt_number AS number, gross_total::text AS amount, r.amount_source,
                        m.input_id IS NOT NULL AS linked_card,
                        to_char(r.purchase_date, 'YYYY-MM-DD') ||

@@ -146,7 +146,11 @@ final class FamilyApi {
                 }
             }
             int status = http.getResponseCode();
-            if (status == 413) throw new Failure(status, "Фото слишком большое. Попробуй обрезать его.");
+            if (status == 413) throw new Failure(status, switch (path) {
+                case "statement" -> "Выписка слишком большая. Выбери период покороче.";
+                case "chat/message" -> "Сообщение слишком большое. Уменьши фото или сократи текст.";
+                default -> "Слишком много данных для отправки.";
+            });
             InputStream stream = status == 200 ? http.getInputStream() : http.getErrorStream();
             if (stream == null) throw new Failure(status, "Сервер вернул ошибку " + status);
             StringBuilder data = new StringBuilder();

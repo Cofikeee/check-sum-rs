@@ -15,6 +15,10 @@ class FiscalReceiptError(ValueError):
     """The portal response is incomplete or inconsistent."""
 
 
+def is_refund(value: Any) -> bool:
+    return str(value).strip().casefold() in {"1", "refund", "refundacija", "рефундација"}
+
+
 def _datetime(value: str | None) -> datetime | None:
     if not value:
         return None
@@ -180,7 +184,9 @@ def parse_taxcore(payload: dict[str, Any], url: str | None) -> ParsedReceipt:
         # journal always does. Accept it only when it reconciles with the receipt total.
         items = parse_journal_items(journal)
         journal_total = sum((item.line_total or Decimal("0") for item in items), Decimal("0"))
-        if items and gross_total is not None and journal_total != gross_total:
+        refund = is_refund(request.get("transactionType"))
+        if (items and gross_total is not None and journal_total != gross_total
+                and not (refund and journal_total == -gross_total)):
             raise FiscalReceiptError(
                 f"The receipt items ({journal_total}) do not add up to the receipt total ({gross_total}); "
                 "the receipt was not saved."
