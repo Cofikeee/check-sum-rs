@@ -189,7 +189,7 @@ cd android
 ./gradlew assembleRelease lintRelease testDebugUnitTest
 ```
 
-Подписанный APK появится в `android/app/build/outputs/apk/release/app-release.apk`. Первый раз установи его по USB или скачай APK на телефон и открой. Так же установи версию 0.8.0 поверх старой, если в ней ещё нет пункта обновления.
+Подписанный APK появится в `android/app/build/outputs/apk/release/app-release.apk`. Первый раз установи его по USB или скачай APK на телефон и открой. Если в старой версии ещё нет пункта «Обновление приложения», установи свежий APK поверх неё с тем же ключом подписи.
 
 Для проверки сервера установи зависимости проекта с группой `dev`. Задай `FAMILY_TEST_DATABASE_URL` в формате `postgresql://...` для отдельного экземпляра PostgreSQL с правом создания баз. Выполни `python -m pytest` из корня. Тесты создают и удаляют временные базы. Без этой переменной интеграционные тесты PostgreSQL пропускаются.
 
@@ -209,6 +209,6 @@ cd android
 python3 deploy/family/prepare_update.py
 ```
 
-Скрипт копирует `app-release.apk` в `android-updates/<versionCode>.apk` и создаёт `android-updates/latest.json`. Перенеси оба файла в каталог `android-updates` рядом с `docker-compose.yml` на своём сервере. Сначала скопируй APK целиком, затем замени `latest.json`. Для версии 0.8.3 это `17.apk` и `latest.json`.
+Скрипт копирует `app-release.apk` в `android-updates/<versionCode>.apk` и создаёт `android-updates/latest.json`. Перенеси оба файла в каталог `android-updates` рядом с `docker-compose.yml` на своём сервере. Сначала скопируй APK целиком, затем замени `latest.json`. Имя APK должно совпадать с номером `versionCode` и иметь расширение `.apk`.
 
 На телефоне открой «••• → Обновление приложения» и нажми «Скачать». Приложение проверит размер, контрольную сумму, пакет, версию и подпись. Если Android запросит разрешение, нажми «Открыть настройки», разреши установку из «Наши чеки» и вернись. Нажми «Установить» и подтверди установку в Android. После обновления разрешение можно отключить.
